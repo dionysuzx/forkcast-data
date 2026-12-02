@@ -1,0 +1,456 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/single layer XMSS and DVT support",
+  "date": "2026-12-01",
+  "messageCount": 55,
+  "sourceHash": "c15d9645968c376fbb346a628a2c8add63ddd93cc10aa3a89fd97cde2e819afd",
+  "searchText": "> what the latency will be for DVT users, given MPC adds another round of consensus which inadvertently means the network will have some lag With PRAWNS the signing takes 2 rounds while BLS takes 1 round, with QBFT on top it's 5δ vs 4δ, not sure if this extra δ adds substantial lag to the network. > do you remember your MPC numbers? The attached figure shows the DKG benchmark of a bottom tree, some additional info and thoughts: **Keygen with MPC (= DKG)** - 2 layer XMSS - DKG benchmark of a bottom tree is shown in the figure, the top tree costs about the same - Keygen for PQ registration can be much faster if we prune the top tree to 2^10 leaves (64x less compute and traffic) and the first bottom tree to its first leaf. - New bottom trees can be done in the background, and once per 291 days (assuming 1 sig per 384s epoch) - Single layer XMSS - DKG time is linear in the number of WOTS keys (e.g. a 10-year key costs 12.5x of a bottom tree shown in the figure) - Keygen for PQ registration is much slower (e.g. 2-3 days for a 10-year key), because all leaves need to be generated at once **Keygen with trusted dealer** - There is not much difference between single layer or 2 layer XMSS, the trusted dealer does the keygen once - A 2^32 key takes 64 hours on a 24-cores CPU and generates 12TB signing materials - Prune to a smaller tree to make the number more reasonable (e.g. a 10-year key costs 46s and 2.4GB) By pruning you mean if the dvt folks only generate for say 20 years of signing? Yes, for 2 layer pruning top tree is optional, just to make keygen for registration faster, but for 1 layer pruning seems necessary (otherwise the cost is unrealistic) So I guess that’s the other option for DVT, ie they prune to a smaller tree and we perhaps remove the restriction on the slot being equal to the leaf index <@466102668138512394> what are your rough thoughts on 2 layer vs 1? Right I assume the operator uses all the leaves compactly (so stateful operator) To me I think 1 layer is still feasible for DVT (tho not sure if 2.5 day keygen is fine in practice or not), just the limited lifetime seems a bit uncomfortable. any reason all our benchmarks and everything defaults to 2^31? 800 year is really wild to default to I think currently the protocol enforces the slot index roughly to be equal to the leaf index, so if you sign twice for a particular slot and reveal your secret material for that slot/leaf then it cannot be reused for another slot Would it be 12T / 7 storage needed for each participant? hmm sorry didn't follow this ~~then I think 1 layer is probably less feasible for DKG (all cost needs to x32 I think)~~ no, the signing material can be hold outside the cluster, the operators holds small key share. It also accounts for things like quicker slots/rounds, and additional duties which could halve it each time (though we mainly just need to agree on this with some buffer) Why x32? I keep saying slot but it’s once per epoch/round, so once every 32 slots ah okay I'm confused, so my estimation above is reserving 1 leaf for each epoch, is this compatible with the protocol right? Yep do you account for faster finality? say we had 10s finality in the future yeah in this case the cost is x1.2 I think if 1 leaf for 1 epoch still holds (the cost is linear to number of WOTS we want) hmm sorry I thought it's about quick slot, does 10s finality mean we need to reserve 1 leaf for every 10s? I guess so, not sure if by leaf you mean one finality vote Couldn't the validators just hold on the the seeds and generate any leafs on the fly? I see, yes by leaf I mean one one-time sig. For 2 layer XMSS it's the current design yes (generate next bottom tree for another 2^16 sigs in the background), but for 1 layer I think we can't do that. One issue is keygen, in order to generate the public key which is the merkle root, you need to generate all the leaves. Then after that you can store only the latest leaf If we switch to 1 layer XMSS and account for quicker slots/rounds and additional duties, does it mean that normal users also default to do 2^32 full keygen which takes hours? Yeah, though I’d need to double check how long it takes for normal users on a laptop is my understanding correct that with threshold leanXMSS, signing needs 2 rounds among signers vs 1 for BLS, regardless of single or double-layer XMSS, because that is inherent to hash-based threshold signing? so it strictly adds latency on every signature compared to BLS? > signing needs 2 rounds among signers vs 1 for BLS, regardless of single or double-layer XMSS Yes, threshold signing on hot path is signing a WOTS so single or double layer doesn't matter. Also the randomizer grinding (which non-threshold signer also has) adds substantial latency compared to BLS I think. > so it strictly adds latency on every signature compared to BLS? Yes noting here that the finality signing is somewhat decoupled from the slot time, in decoupled consensus. but yes if we aim for 10 second finality (or less) then we might still have the latency issue eventually. and the head vote needs to be cast every slot, so the slot time matters here too. the benchmarks presented above are for the DKG step right, not the actual signing? are there benchmarks on the latency for signing? I would assume we would need shorter slots before we can have shorter finality? not with decoupled consensus, though they help shave some time too as you can checkpoint a finality certificate faster so we could have finality, before the next slot arrives? Yeah technically speaking, the next slot would just record those votes onchain even today you could observe finality locally, the way you also observe the fast confirmation rule's output, before votes are written onchain ofc. in DC it's slightly more relevant as the two timelines (slots/rounds) could be much more async from each other right it's DKG only. I also benchmarked signing but didn't show because the number roughly matches 5δ+grinding where the δ is the one-way latency, other costs are negligible in small cluster (5δ is with QBFT), I think the signing latency mainly depends on the cluster network. Some more concrete data (single core of i9-13900), the threshold signing overhead (= all - network latency - grinding) takes <1ms for n<=9 (e.g. a 5-of-9 cluster), for n = (11, 13, 15, 17) it's (1.8ms, 6.5ms, 23ms, 84ms), while the grinding median is 72ms. And both can be parallelized trivially if the operator allows I think. So to recap: (with a bit of agent help) - With a compact leaf layout (not today's slot-indexed one), a single-layer 2^32 key generated once lasts for centuries even at 10s finality (~1,360 years by my math). The one-time cost is hours of keygen. Some parts can be cached with a running cost to generate new signing leaves that is manageable. - compact leaf layout = sequentially using the keys, so stateful validators that have to keep the counter properly in order not to reuse keys - DKG-based DVT is feasible on single-layer keys but needs pruned keys plus a rotation mechanism. DKG costs about 9 days per year of key lifetime at 10s finality, e.g. a 2.5-day DKG every ~3 months. Trusted-dealer DVT just generates one long-lived key. - Alternatively, we can keep two layers and send and pre-aggregate the top layer (<@1481393192950567003> option 1). That should roughly match single-layer performance, but it's unbenchmarked and adds a new message type, beacon state commitments and ~0.5–1 GB of cache per node. my own question: if DVT is not mathematically impossible on single-layer keys, is there any reason not to use those? it seems that there is no decision we could make that would close the path to DVT, only make it harder in some cases. is that right? > it seems that there is no decision we could make that would close the path to DVT, only make it harder in some cases. is that right? Yeah, I think BLS was a bit of a special case. double layer makes it more feasible though I don't think we would ever want a majority of the network running on these somewhat complicated DVT(DKG style) setups since there is risk in for example everyone running the same MPC stack and it has a bug or just the algorithm is not secure > pre-aggregate the top layer Personally not a fan of adding this \"two stage\" signature verification process where we cache/amortise the first part The numbers match my calc as well. A small note is the number is for a 5-of-9 cluster (which covers most of the cluster shape I can find from public resources), larger cluster will require more powerful operator (more CPU and RAM) but should still be feasible. So if we allow compact leaf layout (avoid to keygen the 8 leaves per-slot for additional duties) and have some rotation mechanism, it seems we really don't need double-layer. The rotation mechanism plays the similar role as the second-layer imo (an opening lifetime). right, just to make it clear, if we have single-layer keys, slot-indexed leaves (not compact leaf), then DKG-based DVT operators have a lifetime of a week or two given 6s slots so - either it's fine for DKG-based DVT operators to have a lifetime that is something like 2-3x longer than the time it takes for keygen - or we have impossibility of DVT given single-layer keys, slot-indexed leaves one question I have that Kev also mentioned, how much can we hope for with respect to improvements in MPC extending the lifetime of keys given some fixed budget of time for keygen? > either it's fine for DKG-based DVT operators to have a lifetime that is something like 2-3x longer than the time it takes for keygen Yes, and this is for the 5-of-9 case, for people running 3-of-4 BLS cluster now the ratio might be much better (they could switch to 3-of-5 cluster for ~50x instead of 2-3x) > or we have impossibility of DVT given single-layer keys, slot-indexed leaves just realized, even with double-layer, the current slot-indexed leaves requires to generate 8\\*32 (duties\\*slots) more bottom trees than for attestation, and validator only knows the duty an epoch ahead? > how much can we hope for with respect to improvements in MPC extending the lifetime of keys given some fixed budget of time for keygen? Assuming CPU and RAM are easy to scale, current scheme is already very efficient in bandwidth (1-1.5 bit per AND gate), so not sure how much we can expect for tbh > just realized, even with double-layer, the current slot-indexed leaves requires to generate 8*32 (duties*slots) more bottom trees than for attestation, and validator only knows the duty an epoch ahead? so you need to generate the bottom trees in advance for the duties beyond attestations anyways right? can't do it just-in-time. can you have some sort of (epoch, duty)-indexed keys, to reduce the number of leaves that need to be prepared in advance? > you need to generate the bottom trees in advance for the duties ah right yes, and sign later with the corresponding top leaf > can you have some sort of (epoch, duty)-indexed keys, to reduce the number of leaves that need to be prepared in advance? right, if we could have (epoch, duty)-indexed leaves, it'd be much better Hi guys, Oisin from Obol here, answering Kev's ask for statements from DVT teams. <@466102668138512394> 's numbers match ours for keygen, but we believe signing can be 1 round trip not two. https://github.com/ObolNetwork/pqdv#7-what-we-ask-of-ethereum **Tl;DR: Our ask is to keep two layers, and index leaves per duty, not per slot.** We now have MPC schemes that produce plain leanXMSS sigs, so no modificaitons to leanVM are needed. For DKG-based DVT these keygen choices decide everything, not runtime signing. Here's a 3-of-4 cluster with 150 0x02 keys per node, using Han's measured MPC costs: - PQ-Gasper, two layers, leaves per duty: **~3 Mbps** constant upload per node, which fits EIP-7870's attester node as it is - PQ-DC (a finality vote every 12 s), two layers, leaves per duty: ~60–120 Mbps, so fine per key but heavy at enterprise scale - PQ-Gasper, t",
+  "excerpts": [
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> what the latency will be for DVT users, given MPC adds another round of consensus which inadvertently means the network will have some lag\nWith PRAWNS the signing takes 2 rounds while BLS takes 1 round, with QBFT on top it's 5δ vs 4δ, not sure if this extra δ adds substantial lag to the network.\n> do you remember your MPC numbers?\nThe attached figure shows the DKG benchmark of a bottom tree, some additional info and thoughts:\n**Keygen with MPC (= DKG)**\n- 2 layer XMSS\n  - DKG benchmark of a bottom tree is shown in the figure, the top tree costs about the same\n  - Keygen for PQ registration can be much faster if we prune the top tree to 2^10 leaves (64x less compute and traffic) and the first bottom tree to its first leaf.\n  - New bottom trees can be done in the background, and once per 291 days (assuming 1 sig per 384s epoch)\n- Single layer XMSS\n  - DKG time is linear in the number of WOTS keys (e.g. a 10-year key costs 12.5x of a bottom tree shown in the figure)\n  - Keygen for PQ registration is much slower (e.g. 2-3 days for a 10-year key), because all leaves need to be generated at once\n**Keygen with trusted dealer**\n- There is not much difference between single layer or 2 layer XMSS, the trusted dealer does the keygen once\n- A 2^32 key takes 64 hours on a 24-cores CPU and generates 12TB signing materials\n- Prune to a smaller tree to make the number more reasonable (e.g. a 10-year key costs 46s and 2.4GB)",
+      "createdAt": "2026-12-01T02:38:12.204000+00:00",
+      "attachments": [
+        {
+          "type": "image/webp",
+          "origin_name": "image.png",
+          "content": "f2338e11060474bc383d64666350b7a00161a4a8f0149b7cc572dc07e628e9c1"
+        }
+      ]
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "By pruning you mean if the dvt folks only generate for say 20 years of signing?",
+      "createdAt": "2026-12-01T08:42:35.441000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes, for 2 layer pruning top tree is optional, just to make keygen for registration faster, but for 1 layer pruning seems necessary (otherwise the cost is unrealistic)",
+      "createdAt": "2026-12-01T08:43:16.433000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So I guess that’s the other option for DVT, ie they prune to a smaller tree and we perhaps remove the restriction on the slot being equal to the leaf index",
+      "createdAt": "2026-12-01T08:45:40.183000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@466102668138512394> what are your rough thoughts on 2 layer vs 1?",
+      "createdAt": "2026-12-01T08:46:39.134000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Right I assume the operator uses all the leaves compactly (so stateful operator)",
+      "createdAt": "2026-12-01T08:48:02.749000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "To me I think 1 layer is still feasible for DVT (tho not sure if 2.5 day keygen is fine in practice or not), just the limited lifetime seems a bit uncomfortable.",
+      "createdAt": "2026-12-01T08:51:58.796000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "any reason all our benchmarks and everything defaults to 2^31?",
+      "createdAt": "2026-12-01T08:52:09.694000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "800 year is really wild to default to",
+      "createdAt": "2026-12-01T08:52:14.490000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think currently the protocol enforces the slot index roughly to be equal to the leaf index, so if you sign twice for a particular slot and reveal your secret material for that slot/leaf then it cannot be reused for another slot",
+      "createdAt": "2026-12-01T08:53:22.477000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Would it be 12T / 7 storage needed for each participant?",
+      "createdAt": "2026-12-01T08:54:17.526000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "hmm sorry didn't follow this ~~then I think 1 layer is probably less feasible for DKG (all cost needs to x32 I think)~~",
+      "createdAt": "2026-12-01T08:55:36.267000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no, the signing material can be hold outside the cluster, the operators holds small key share.",
+      "createdAt": "2026-12-01T08:56:11.223000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It also accounts for things like quicker slots/rounds, and additional duties which could halve it each time (though we mainly just need to agree on this with some buffer)",
+      "createdAt": "2026-12-01T08:56:29.869000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why x32?",
+      "createdAt": "2026-12-01T08:56:43.819000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I keep saying slot but it’s once per epoch/round, so once every 32 slots",
+      "createdAt": "2026-12-01T08:57:41.211000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ah okay I'm confused, so my estimation above is reserving 1 leaf for each epoch, is this compatible with the protocol right?",
+      "createdAt": "2026-12-01T08:58:46.622000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yep",
+      "createdAt": "2026-12-01T08:59:02.637000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "do you account for faster finality? say we had 10s finality in the future",
+      "createdAt": "2026-12-01T08:59:46.674000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah in this case the cost is x1.2 I think if 1 leaf for 1 epoch still holds (the cost is linear to number of WOTS we want)",
+      "createdAt": "2026-12-01T09:00:38.249000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "hmm sorry I thought it's about quick slot, does 10s finality mean we need to reserve 1 leaf for every 10s?",
+      "createdAt": "2026-12-01T09:07:05.984000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I guess so, not sure if by leaf you mean one finality vote",
+      "createdAt": "2026-12-01T09:07:28.520000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Couldn't the validators just hold on the the seeds and generate any leafs on the fly?",
+      "createdAt": "2026-12-01T09:10:53.999000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I see, yes by leaf I mean one one-time sig.",
+      "createdAt": "2026-12-01T09:14:20.583000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "For 2 layer XMSS it's the current design yes (generate next bottom tree for another 2^16 sigs in the background), but for 1 layer I think we can't do that.",
+      "createdAt": "2026-12-01T09:14:41.438000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "One issue is keygen, in order to generate the public key which is the merkle root, you need to generate all the leaves. \n\nThen after that you can store only the latest leaf",
+      "createdAt": "2026-12-01T09:25:57.738000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If we switch to 1 layer XMSS and account for quicker slots/rounds and additional duties, does it mean that normal users also default to do 2^32 full keygen which takes hours?",
+      "createdAt": "2026-12-01T09:26:15.643000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yeah, though I’d need to double check how long it takes for normal users on a laptop",
+      "createdAt": "2026-12-01T09:27:31.042000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ladidan",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "is my understanding correct that with threshold leanXMSS, signing needs 2 rounds among signers vs 1 for BLS, regardless of single or double-layer XMSS, because that is inherent to hash-based threshold signing? so it strictly adds latency on every signature compared to BLS?",
+      "createdAt": "2026-12-01T09:50:08.475000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> signing needs 2 rounds among signers vs 1 for BLS, regardless of single or double-layer XMSS\nYes, threshold signing on hot path is signing a WOTS so single or double layer doesn't matter. Also the randomizer grinding (which non-threshold signer also has) adds substantial latency compared to BLS I think.\n> so it strictly adds latency on every signature compared to BLS?\nYes",
+      "createdAt": "2026-12-01T09:53:30.267000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "noting here that the finality signing is somewhat decoupled from the slot time, in decoupled consensus. but yes if we aim for 10 second finality (or less) then we might still have the latency issue eventually. and the head vote needs to be cast every slot, so the slot time matters here too.",
+      "createdAt": "2026-12-01T09:57:43.391000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "the benchmarks presented above are for the DKG step right, not the actual signing? are there benchmarks on the latency for signing?",
+      "createdAt": "2026-12-01T09:58:27.110000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I would assume we would need shorter slots before we can have shorter finality?",
+      "createdAt": "2026-12-01T09:58:28.682000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "not with decoupled consensus, though they help shave some time too as you can checkpoint a finality certificate faster",
+      "createdAt": "2026-12-01T09:58:59.267000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "so we could have finality, before the next slot arrives?",
+      "createdAt": "2026-12-01T10:01:12.345000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yeah technically speaking, the next slot would just record those votes onchain",
+      "createdAt": "2026-12-01T10:02:41.575000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "even today you could observe finality locally, the way you also observe the fast confirmation rule's output, before votes are written onchain ofc. in DC it's slightly more relevant as the two timelines (slots/rounds) could be much more async from each other",
+      "createdAt": "2026-12-01T10:03:50.609000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "right it's DKG only. I also benchmarked signing but didn't show because the number roughly matches 5δ+grinding where the δ is the one-way latency, other costs are negligible in small cluster (5δ is with QBFT), I think the signing latency mainly depends on the cluster network.",
+      "createdAt": "2026-12-01T10:12:45.978000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Some more concrete data (single core of i9-13900), the threshold signing overhead (= all - network latency - grinding) takes <1ms for n<=9 (e.g. a 5-of-9 cluster), for n = (11, 13, 15, 17) it's (1.8ms, 6.5ms, 23ms, 84ms), while the grinding median is 72ms. And both can be parallelized trivially if the operator allows I think.",
+      "createdAt": "2026-12-01T10:50:37.582000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So to recap: (with a bit of agent help)\n- With a compact leaf layout (not today's slot-indexed one), a single-layer 2^32 key generated once lasts for centuries even at 10s finality (~1,360 years by my math). The one-time cost is hours of keygen. Some parts can be cached with a running cost to generate new signing leaves that is manageable.\n  - compact leaf layout = sequentially using the keys, so stateful validators that have to keep the counter properly in order not to reuse keys\n- DKG-based DVT is feasible on single-layer keys but needs pruned keys plus a rotation mechanism. DKG costs about 9 days per year of key lifetime at 10s finality, e.g. a 2.5-day DKG every ~3 months. Trusted-dealer DVT just generates one long-lived key.\n- Alternatively, we can keep two layers and send and pre-aggregate the top layer (<@1481393192950567003> option 1). That should roughly match single-layer performance, but it's unbenchmarked and adds a new message type, beacon state commitments and ~0.5–1 GB of cache per node.\n\nmy own question: if DVT is not mathematically impossible on single-layer keys, is there any reason not to use those? it seems that there is no decision we could make that would close the path to DVT, only make it harder in some cases. is that right?",
+      "createdAt": "2026-12-01T12:03:05.123000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> it seems that there is no decision we could make that would close the path to DVT, only make it harder in some cases. is that right?\n\nYeah, I think BLS was a bit of a special case. double layer makes it more feasible though I don't think we would ever want a majority of the network running on these somewhat complicated DVT(DKG style) setups since there is risk in for example everyone running the same MPC stack and it has a bug or just the algorithm is not secure",
+      "createdAt": "2026-12-01T13:07:24.555000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> pre-aggregate the top layer\nPersonally not a fan of adding this \"two stage\" signature verification process where we cache/amortise the first part",
+      "createdAt": "2026-12-01T13:08:40.169000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The numbers match my calc as well. A small note is the number is for a 5-of-9 cluster (which covers most of the cluster shape I can find from public resources), larger cluster will require more powerful operator (more CPU and RAM) but should still be feasible.\n\nSo if we allow compact leaf layout (avoid to keygen the 8 leaves per-slot for additional duties) and have some rotation mechanism, it seems we really don't need double-layer. The rotation mechanism plays the similar role as the second-layer imo (an opening lifetime).",
+      "createdAt": "2026-12-01T13:24:53.736000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "right, just to make it clear, if we have single-layer keys, slot-indexed leaves (not compact leaf), then DKG-based DVT operators have a lifetime of a week or two given 6s slots\n\nso\n- either it's fine for DKG-based DVT operators to have a lifetime that is something like 2-3x longer than the time it takes for keygen\n- or we have impossibility of DVT given single-layer keys, slot-indexed leaves\n\none question I have that Kev also mentioned, how much can we hope for with respect to improvements in MPC extending the lifetime of keys given some fixed budget of time for keygen?",
+      "createdAt": "2026-12-01T13:39:20.355000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> either it's fine for DKG-based DVT operators to have a lifetime that is something like 2-3x longer than the time it takes for keygen\nYes, and this is for the 5-of-9 case, for people running 3-of-4 BLS cluster now the ratio might be much better (they could switch to 3-of-5 cluster for ~50x instead of 2-3x)\n\n> or we have impossibility of DVT given single-layer keys, slot-indexed leaves\njust realized, even with double-layer, the current slot-indexed leaves requires to generate 8\\*32 (duties\\*slots) more bottom trees than for attestation, and validator only knows the duty an epoch ahead?\n\n> how much can we hope for with respect to improvements in MPC extending the lifetime of keys given some fixed budget of time for keygen?\nAssuming CPU and RAM are easy to scale, current scheme is already very efficient in bandwidth (1-1.5 bit per AND gate), so not sure how much we can expect for tbh",
+      "createdAt": "2026-12-01T14:06:28.506000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> just realized, even with double-layer, the current slot-indexed leaves requires to generate 8*32 (duties*slots) more bottom trees than for attestation, and validator only knows the duty an epoch ahead?\nso you need to generate the bottom trees in advance for the duties beyond attestations anyways right? can't do it just-in-time.\n\ncan you have some sort of (epoch, duty)-indexed keys, to reduce the number of leaves that need to be prepared in advance?",
+      "createdAt": "2026-12-01T14:20:49.389000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "han0110",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> you need to generate the bottom trees in advance for the duties\nah right yes, and sign later with the corresponding top leaf\n> can you have some sort of (epoch, duty)-indexed keys, to reduce the number of leaves that need to be prepared in advance?\nright, if we could have (epoch, duty)-indexed leaves, it'd be much better",
+      "createdAt": "2026-12-01T14:41:26.050000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Hi guys, Oisin from Obol here, answering Kev's ask for statements from DVT teams. <@466102668138512394> 's numbers match ours for keygen, but we believe signing can be 1 round trip not two. https://github.com/ObolNetwork/pqdv#7-what-we-ask-of-ethereum \n\n**Tl;DR: Our ask is to keep two layers, and index leaves per duty, not per slot.** We now have MPC schemes that produce plain leanXMSS sigs, so no modificaitons to leanVM are needed. For DKG-based DVT these keygen choices decide everything, not runtime signing. Here's a 3-of-4 cluster with 150 0x02 keys per node, using Han's measured MPC costs:\n\n- PQ-Gasper, two layers, leaves per duty: **~3 Mbps** constant upload per node, which fits EIP-7870's attester node as it is\n- PQ-DC (a finality vote every 12 s), two layers, leaves per duty: ~60–120 Mbps, so fine per key but heavy at enterprise scale\n- PQ-Gasper, two layers, 6 fixed leaves per epoch: ~18 Mbps\n- PQ-Gasper, two layers, 8 leaves per slot (today's `pq` branch): **800 Mbps**, so ~2 keys per node on 7870 specs.\n- single layer, slot-indexed: every leaf has to be built before registering, and the key expires when they run out. Without a PQ-signed rotation that's an exit; with one, it's a permanent keygen treadmill\n\nFull table: https://github.com/ObolNetwork/pqdv#ethereums-choices-set-the-cost-of-dvt-key-generation\n\nTwo layers doesn't block <@1481393192950567003> 's speedup either. A pre-propagated, pre-aggregated top layer works with threshold keys, because the top signature over a bottom root exists as soon as the tree is built. <@486501030046203915> 's (epoch, duty) indexing is also the right direction, and fully per-duty leaves are better still.\n\nLatency: with PRAWNS-style signing it's 5δ against 4δ under QBFT, as Han measured, and the first share round can ride on the QBFT commit. Project Eleven says its MPC signing is a single round trip, which would close that gap. So latency wise all is fine at runtime on 12s slots, keygen is the only hard part for PQ-DVT.",
+      "createdAt": "2026-12-01T18:14:09.912000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "As for the demand for DVT, I'd read <@741988705656635394>'s survey with a large grain of salt. It asked large operators whether they need a product that would spread their stake across other operators and reduce their criticality. As Upton Sinclair put it, \"it is difficult to get a man to understand something, when his salary depends on his not understanding it.\" Even so, it counts 12–14% of stake on DVT-like setups and says interest is likely understated. Full DVT is **paid software** the EF has never funded nor subsidised like its alternatives, and it's still one of the most popular deployment models on the chain, next to free, subsidised alternatives. I think its fair to say DVT is extremely in demand with all the headwinds considered, never mind what it does for the security of the chain writ large (beyond just per staker that adopts it for their own benefit)",
+      "createdAt": "2026-12-01T18:14:42.603000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I also think the share of the network won't stay static either:\n- Operator Nakamoto is down from 16 to 8 since early 2024 (https://nakamoto.kyne.eu). Issuance cuts, PQ signature costs and the ETH price all push it even lower. Ethereum needs a solution before it's compromised, there are no EIPs on the table to arrest this decline (nor is the decline realistically acknowledged imho).\n- AI makes opsec and supply-chain attacks cheaper. We've already seen major single-operator compromises, and only through luck and game theory have we not seen mass slashings yet, which will be massively destructive to trust in eth and eth staking.\n- DVT means no single operator signs alone. Even if the same low nakamoto large firms just run *together* in clusters, an attacker has to break two of them, not one. This alone would secure the chain despite hard to resist centralisation forces. \n- If the EF treated that as security work and funded DVT to have more FOSS offerings for smaller stakers, we'd expect adoption to head towards half of all stake across the two full DV protocols and their respective clients plus the \"dvt-lite\" options. High availability is how tech in web2 works, its how web3 should work too. \n\nClosing the door on DVs at the PQ fork moves that stake onto solo keys at the worst moment for the Nakamoto. Two layers plus per-duty leaves keep it open at almost no cost to any other node type. Happy to talk numbers on the next PQ CL call, here, or in DMs/a private call etc.",
+      "createdAt": "2026-12-01T18:15:37.521000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Finally; In 2018 I wrote [the staking problem](https://web.archive.org/web/20220603152639/https://blog.goodaudience.com/the-staking-problem-9b1e344b24ab?gi=7ee3976dd595), as a warning that Ethereum's proof of stake won't fail via balancing attacks, but via hard censorship via selective attestations from a corrupt majority. This is a weakness PoW doesn't have. In the 8 years since, we are closer than ever to losing Ethereum's decentralisation for good. Social slashing is an unrealistic idea (its not spec'd nor implemented), no one socially slashed gnosis or Sui operators. The staking problem is a one way door, once censorship starts for a hacker or bad actor, its not going to stop. If we care about Ethereum being a permissionless world computer, we should take protecting that property seriously. We should be throwing resources at arresting the nakamoto failing, the gini failing, and we should be supporting technologies like DVT not straw-polling the centralised operators asking them if we can justify scrapping it to their benefit.  dpqai > cpqai. Ty for your time 🙂",
+      "createdAt": "2026-12-01T18:16:28.273000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Quick thoughts on the link, thanks for sharing all this data:\n- not sure it’s relevant to compare pq-gasper to pq-dc, it’s really more about the finality time, which we want to drive to tens of seconds or lower eventually, so this is the setting we should consider for the long run anyways\n- it would be good to have the scenario of single layer with leaves per duty (or per (epoch, duty), or “dense/compact” layout in the language used above) with low finality times. I understand this isn’t the one you advocate for, but worth it for comparison imo, right now there is only pq-dc single layer with leaves fixed per slot, which is the absolute worst case",
+      "createdAt": "2026-12-01T19:04:51.952000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "will take into account and update but for a quick answer; dense and two layer are the two big wins for us, we'll work with gasper or pq-dc as they come around, and i don't think we have a massive fear of slot time reduction (towards say 5s) nor fast finality. Once we can get modestly viable keygen we'll make it work. 🙂",
+      "createdAt": "2026-12-01T19:09:35.945000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Thanks for the comments.\n\nOn these MPC schemes being used, has Obol done any analysis on their security? One concern is that teams move to these relatively new schemes that are not proven secure and if enough of the network uses it, then we have an issue",
+      "createdAt": "2026-12-01T19:19:30.269000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Would be great to know what questions we should ask staking providers to get meaningful answers!\n\nAlso not sure I get the argument/comments about the EF, it sounds a bit off topic for this discussion",
+      "createdAt": "2026-12-01T19:21:59.986000+00:00",
+      "attachments": []
+    }
+  ]
+}
