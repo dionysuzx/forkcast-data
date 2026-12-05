@@ -1,0 +1,314 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-el/_threads/SETCODEFROM vs 7851",
+  "date": "2026-12-03",
+  "messageCount": 38,
+  "sourceHash": "ae6507fb137a54fc28c94157228d467d6ce3476d29e70251f41899bf314be512",
+  "searchText": "Let's continue here To re-iterate: As discussed privately with Toni. If his concern is only that we need to keep a list of codehashes prior to pivoting block in snap v2. I think is totally unreasonable to move away from SETCODEFROM. This is super easy to fix. And if we move to PBT in the future, it will even be less of a concern because bytecodes will be part of the state trie formally. Anyways, not willing to die on any hill here. Just think it's a poor decision to move away from something that we all know it's needed and good because it forces us to change a couple lines in snapv2 (which doesn't even exist yet). If the BAL not acting like a pure state-diff is an issue that isn't acceptable, then sure we have to withdraw SETCODEFROM. But since we aren't creating the bytecode, rather seting a codehash in an account, then I think the BAL does indeed reflect correctly the state-diff. Forwarding from <@1126229231572094976> to keep everything in a single thread: > so far the main issues with setcodefrom: > BAL changes (not just in format but now the BAL doesn't give a full state diff anymore but code hashes for setcodefrom instead of bytecode) > new eth/ protocol needed? > changes to snap sync > BAL can report code hashes that no node stores anymore > we break the invariant that a contracts code never changes after deployment (not sure we understand the effects of that) > e.g. this means that create2 contracts would stop committing to runtime code (\"same address means same code accross chains\" could break) > metamorphic contracts return > code hash checks (in contracts) become point-in-time and one cannot store their result anymore To address point 1: The BAL continues to be a state-diff. Code isn't part of the state. Codehash is. So the BAL actually still gives an accurate picture of the state. On top, SETCODEFROM can't actually create NEW code. Only already-existing one. Thus, there's no way a new BAL reports a codehash that no-one stores anymore. It's just not possible Snapsync changes are less than 100LOC. We just need to store the bytecodes we have missing (thjis can only affect syncing nodes). And fetch them from ethp2p before pivot block. cc: <@402853454126776320> For point 2, this invariant was broken the day proxies came to life. (Though I understand what you mean). So metamorphic contracts are something today exists already. A proxy modification changes all my call without me being able to do shit. Code hash checks are still valid. This is exactly what we fixed in the EIP. Now, you can't change your code until the end of the frame tx. So there's no way to show a hash and have a different one running. You should check the EIP or my article for that. Same address means same code is indeed broken. I don't think that has implications as whoever uses CREATE2 should be the one that actually crushes the current code. Thus, basically breaking the invariant themseleves knowingly > On top, SETCODEFROM can't actually create NEW code. Only already-existing one. > Thus, there's no way a new BAL reports a codehash that no-one stores anymore. It's just not possible 1. At block N, account A adopts code hash H from S. The BAL records `A.codeHash = H`. 2. A few blocks later, both S and A switch to different code. 3. At head, no account references H anymore, so peers may have dropped the bytecode. > For point 2, this invariant was broken the day proxies came to life. (Though I understand what you mean). Proxies don't change bytecode. So, behaviour changes but not the code. > Code hash checks are still valid. This is exactly what we fixed in the EIP. A contract might check another contract's code hash in the init code and store the result (knowing it can trust that it wouldn't change anymore). For later txs, that check is stored and wouldn't need to be done again. For your first example, you can simply snap past that. Unles the head is constantly getting headless bytecodes, that's not an issue. And, let me be clear. This was considered in: https://cperezz.github.io/articles/setcodefrom-dangling-code/ Dangling code is a design failure in itself. Brought by the fact code is not within state. We can also let clients store all the stale bytecode. And that would fix it. And we can prune prior to going PBT. > A contract might check another contract's code hash in the init code and store the result (knowing it can trust that it wouldn't change anymore). For later txs, that check is stored and wouldn't need to be done again. 1 .Does this exist? All contracts check the codehash within the call frame (And we analyzed this in https://cperezz.github.io/articles/setcodefrom-state-backed-validation/ But this is a good point. And a valid one IMO. If we can prove that this is indeed deployed at scale already. <@1126229231572094976> if the latest point is an issue, then indeed we have to change to something else > Snapsync changes are less than 100LOC. We just need to store the bytecodes we have missing (thjis can only affect syncing nodes). And fetch them from ethp2p before pivot block I agree. Technical wise, we only need to fetch the missing codes (referenced by the codehash) from devp2p and it can resolve the issue. Also the BAL-catchup is usually trivial (a few blocks), fetching the missing code should be acceptable oh, it's such a good observation! Implementation wise, we **never** delete any code entry if the associated contract is deleted. But protocol wise, it's a legit issue But to to fair, we have the similar issue even in the SNAP/1. If we assume the implementations will delete the code entry when the contract is deleted, then it's possible: - The sync target is block x, chain head is x+64; - The code w is existent in x, but being deleted in x+1; - Clients are supposed to keep state x for serving snap requests, therefore the code w should be reachable in x; Back to SNAP/2, during the BAL-apply(x), the w should still be reachable within the in-memory state x But in snap/2, usually clients will choose to keep much more BALs (e.g., 90K), instead of retaining the last 128 states, so the code w can be completely unreachable in this regard If we parallel apply the BAL then we can directly check if the code hash is available in our DB. If not we request it. If the peer fails to respond it has apparently pruned the hash and we can assume that at their head the code is not necessary anymore. This means that in any BAL we download which is in the pivot window should contain an overwrite of that accounts code For setcodefrom vs 7851 I wonder why setcodefrom was proposed for hegota and not 7851 🤔 it is used in frame txs though at this point. I think (initially) that setcodefrom brings more features which are likely wanted but for pure pq upgrade we can do (?) with 7851. With snap/2, you have to forward the pivot while still downloading the bulk state. This means you can stumble over a BAL with a code hash that you might not have the code yet. It's true that this might be ignorable as the code will arrive at some point, or is overwritten again. Clients would need to never delete code from disk, even though the protocol says to enable so. Setcodefrom is def more powerfull but mostly bc it allows copying code, even overwriting deployed code. It might be a nice-to-have but less \"pq necessary\". Also, curious what ppl thin about the two points i brought up around CREATE2 not committing anymore and 8141 mass invalidation. CREATE2 is meh; can use CREATE with empty EOA to deploy different contracts at same address on different chains (as is nonce not code based) Also proxies essentially break all the invariants anyway 7851 breaks the invariants also but more hard to detect way To be clear: 7851 proposes a new tx type for 7702 where you can put the hash of your Public Key next to the address you delegate to within your account's codehash. So, migration is done via 7702 and there's only 1 key one can have (or master key). It builds on known stuf (7702). 8298 proposes the opcode SETCODEFROM which mainly copies the codehash of another account into the one that executes (NO DELEGATECALL OR CALLCODE allowed). This means you can deploy existing contracts for a fraction of the cost. On top, since it adds code to your account, your account becomes a smart wallet. And you can set whatever authorisation shape you want for it. As well as update it afterwards as many times as you want. It also disables ecdsa for the account on doing so automatically (EIP-3607 ). In other words, AA is really embraced here, and the contract becomes it's own authority. The problem with SETCODEFROM is that it has potentially more unknown unknowns as it touches more stuff. Would be nice if we could actually fetch all these problems like toni did avobe and, see if they crush it or not. That would help decide. Can we remove this bot from here? setcodefrom is better because glamsterdam has rekt contract deploy pricing Yes. But this will essentially be the first time that accounts can change from one arbitrary code hash to another. We need to better understand what implications that will have weird pattern? EXTCODEHASH + SSTORE I agree. But while we find none (or TOni;s which have been addressed, what do we do? BTW, if we all agree that 7851 will have less potential issues, I'm happy to go that route and withdraw setcodefrom. The only thin I think is needed is to put as many eyes on 7851 as in setcodefrom 7851 is terrible Let's not propagate 7702 way of doing things forward; is expensive Double cold account lookup per EOA tx <@1126229231572094976> mentioned on the ACDE that only a part of the SETCODEFROM proposal is essential to PQ. I'm not sure about the details there, so interested in hearing more from him. But I was wondering if we could borrow SETCODEFROM like behaviour into the default account behaviour on frames (without the opcode). Downside being a one time upgrade potentially > this will essentially be the first time that accounts can change from one arbitrary code hash to another. 7702 let's you do that (so would 7851 ) `keccak256(0xef0100 || D)` and you can change D So you are already screwed if you store the codehash and the alternatives also cause the same issue tl;dr codehashes are already mutable (from 7702) fair",
+  "excerpts": [
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Let's continue here",
+      "createdAt": "2026-12-03T10:13:32.111000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "To re-iterate:\n\nAs discussed privately with Toni. \n\nIf his concern is only that we need to keep a list of codehashes prior to pivoting block in snap v2. I think is totally unreasonable to move away from SETCODEFROM.\n\nThis is super easy to fix. And if we move to PBT in the future, it will even be less of a concern because bytecodes will be part of the state trie formally.\nAnyways, not willing to die on any hill here. Just think it's a poor decision to move away from something that we all know it's needed and good because it forces us to change a couple lines in snapv2 (which doesn't even exist yet). \n\nIf the BAL not acting like a pure state-diff is an issue that isn't acceptable, then sure we have to withdraw SETCODEFROM. But since we aren't creating the bytecode, rather seting a codehash in an account, then I think the BAL does indeed reflect correctly the state-diff.",
+      "createdAt": "2026-12-03T10:13:53.218000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Forwarding from <@1126229231572094976>  to keep everything in a single thread:\n\n> so far the main issues with setcodefrom:\n> BAL changes (not just in format but now the BAL doesn't give a full state diff anymore but code hashes for setcodefrom instead of bytecode)\n> new eth/ protocol needed?\n> changes to snap sync\n> BAL can report code hashes that no node stores anymore\n> we break the invariant that a contracts code never changes after deployment (not sure we understand the effects of that)\n> e.g. this means that create2 contracts would stop committing to runtime code (\"same address means same code accross chains\" could break)\n> metamorphic contracts return\n> code hash checks (in contracts) become point-in-time and one cannot store their result anymore\n\nTo address point 1:\nThe BAL continues to be a state-diff. Code isn't part of the state. Codehash is. So the BAL actually still gives an accurate picture of the state.\nOn top, SETCODEFROM can't actually create NEW code. Only already-existing one. \nThus, there's no way a new BAL reports a codehash that no-one stores anymore. It's just not possible\n\nSnapsync changes are less than 100LOC. We just need to store the bytecodes we have missing (thjis can only affect syncing nodes). And fetch them from ethp2p before pivot block. cc: <@402853454126776320> \n\nFor point 2, this invariant was broken the day proxies came to life. (Though I understand what you mean). \nSo metamorphic contracts are something today exists already. A proxy modification changes all my call without me being able to do shit.\nCode hash checks are still valid. This is exactly what we fixed in the EIP. Now, you can't change your code until the end of the frame tx. So there's no way to show a hash and have a different one running. You should check the EIP or my article for that.",
+      "createdAt": "2026-12-03T10:30:09.478000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Same address means same code is indeed broken. I don't think that has implications as whoever uses CREATE2 should be the one that actually crushes the current code. Thus, basically breaking the invariant themseleves knowingly",
+      "createdAt": "2026-12-03T10:31:31.567000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> On top, SETCODEFROM can't actually create NEW code. Only already-existing one. \n> Thus, there's no way a new BAL reports a codehash that no-one stores anymore. It's just not possible\n1. At block N, account A adopts code hash H from S. The BAL records `A.codeHash = H`.\n2. A few blocks later, both S and A switch to different code.\n3. At head, no account references H anymore, so peers may have dropped the bytecode.",
+      "createdAt": "2026-12-03T10:36:24.920000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> For point 2, this invariant was broken the day proxies came to life. (Though I understand what you mean). \nProxies don't change bytecode. So, behaviour changes but not the code.",
+      "createdAt": "2026-12-03T10:37:57.376000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> Code hash checks are still valid. This is exactly what we fixed in the EIP. \nA contract might check another contract's code hash in the init code and store the result (knowing it can trust that it wouldn't change anymore). For later txs, that check is stored and wouldn't need to be done again.",
+      "createdAt": "2026-12-03T10:39:35.362000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "For your first example, you can simply snap past that. Unles the head is constantly getting headless bytecodes, that's not an issue.\n\nAnd, let me be clear. This was considered in: https://cperezz.github.io/articles/setcodefrom-dangling-code/ Dangling code is a design failure in itself. Brought by the fact code is not within state.\nWe can also let clients store all the stale bytecode. And that would fix it. And we can prune prior to going PBT.\n\n> A contract might check another contract's code hash in the init code and store the result (knowing it can trust that it wouldn't change anymore). For later txs, that check is stored and wouldn't need to be done again.\n1 .Does this exist? All contracts check the codehash within the call frame (And we analyzed this in https://cperezz.github.io/articles/setcodefrom-state-backed-validation/\n\nBut this is a good point. And a valid one IMO. If we can prove that this is indeed deployed at scale already.",
+      "createdAt": "2026-12-03T10:45:22.126000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "<@1126229231572094976> if the latest point is an issue, then indeed we have to change to something else",
+      "createdAt": "2026-12-03T11:03:38.934000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "garyrong",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> Snapsync changes are less than 100LOC. We just need to store the bytecodes we have missing (thjis can only affect syncing nodes). And fetch them from ethp2p before pivot block\nI agree. Technical wise, we only need to fetch the missing codes (referenced by the codehash) from devp2p and it can resolve the issue. Also the BAL-catchup is usually trivial (a few blocks), fetching the missing code should be acceptable",
+      "createdAt": "2026-12-03T11:06:18.406000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "garyrong",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "oh, it's such a good observation! Implementation wise, we **never** delete any code entry if the associated contract is deleted. But protocol wise, it's a legit issue",
+      "createdAt": "2026-12-03T11:08:55.543000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "garyrong",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "But to to fair, we have the similar issue even in the SNAP/1.\n\nIf we assume the implementations will delete the code entry when the contract is deleted, then it's possible:\n- The sync target is block x, chain head is x+64;\n- The code w is existent in x, but being deleted in x+1;\n- Clients are supposed to keep state x for serving snap requests, therefore the code w should be reachable in x;\n\nBack to SNAP/2, during the BAL-apply(x), the w should still be reachable within the in-memory state x",
+      "createdAt": "2026-12-03T11:16:05.697000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "garyrong",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "But in snap/2, usually clients will choose to keep much more BALs (e.g., 90K), instead of retaining the last 128 states, so the code w can be completely unreachable in this regard",
+      "createdAt": "2026-12-03T11:18:43.995000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "If we parallel apply the BAL then we can directly check if the code hash is available in our DB. If not we request it. If the peer fails to respond it has apparently pruned the hash and we can assume that at their head the code is not necessary anymore. This means that in any BAL we download which is in the pivot window should contain an overwrite of that accounts code",
+      "createdAt": "2026-12-03T11:42:40.750000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "For setcodefrom vs 7851 I wonder why setcodefrom was proposed for hegota and not 7851 🤔 it is used in frame txs though at this point. I think (initially) that setcodefrom brings more features which are likely wanted but for pure pq upgrade we can do (?) with 7851.",
+      "createdAt": "2026-12-03T11:45:10.880000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "With snap/2, you have to forward the pivot while still downloading the bulk state.\nThis means you can stumble over a BAL with a code hash that you might not have the code yet.\nIt's true that this might be ignorable as the code will arrive at some point, or is overwritten again.\nClients would need to never delete code from disk, even though the protocol says to  enable so.",
+      "createdAt": "2026-12-03T11:47:35.403000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Setcodefrom is def more powerfull but mostly bc it allows copying code, even overwriting deployed code. It might be a nice-to-have but less \"pq necessary\".",
+      "createdAt": "2026-12-03T11:48:47.356000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Also, curious what ppl thin about the two points i brought up around CREATE2 not committing anymore and 8141 mass invalidation.",
+      "createdAt": "2026-12-03T11:52:59.722000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "CREATE2 is meh; can use CREATE with empty EOA to deploy different contracts at same address on different chains (as is nonce not code based)",
+      "createdAt": "2026-12-03T15:36:13.894000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Also proxies essentially break all the invariants anyway",
+      "createdAt": "2026-12-03T15:36:53.760000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "7851 breaks the invariants also but more hard to detect way",
+      "createdAt": "2026-12-03T15:41:13.731000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "To be clear:\n7851 proposes a new tx type for 7702 where you can put the hash of your Public Key next to the address you delegate to within your account's codehash. So, migration is done via 7702 and there's only 1 key one can have (or master key). It builds on known stuf (7702). \n\n8298 proposes the opcode SETCODEFROM which mainly copies the codehash of another account into the one that executes (NO DELEGATECALL OR CALLCODE allowed). This means you can deploy existing contracts for a fraction of the cost. On top, since it adds code to your account, your account becomes a smart wallet. And you can set whatever authorisation shape you want for it. As well as update it afterwards as many times as you want. It also disables ecdsa for the account on doing so automatically (EIP-3607 ). In other words, AA is really embraced here, and the contract becomes it's own authority. \n\nThe problem with SETCODEFROM is that it has potentially more unknown unknowns as it touches more stuff.\nWould be nice if we could actually fetch all these problems like toni did avobe and, see if they crush it or not. That would help decide.",
+      "createdAt": "2026-12-03T15:41:59.414000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Can we remove this bot from here?",
+      "createdAt": "2026-12-03T15:42:24.113000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "setcodefrom is better because glamsterdam has rekt contract deploy pricing",
+      "createdAt": "2026-12-03T15:42:49.007000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gurukamath",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Yes. But this will essentially be the first time that accounts can change from one arbitrary code hash to another. We need to better understand what implications that will have",
+      "createdAt": "2026-12-03T15:43:20.780000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "weird pattern?",
+      "createdAt": "2026-12-03T15:45:07.554000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "EXTCODEHASH  + SSTORE",
+      "createdAt": "2026-12-03T15:46:00.850000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "I agree. But while we find none (or TOni;s which have been addressed, what do we do?",
+      "createdAt": "2026-12-03T15:46:11.401000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cperezz.eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "BTW, if we all agree that 7851 will have less potential issues, I'm happy to go that route and withdraw setcodefrom. The only thin I think is needed is to put as many eyes on 7851 as in setcodefrom",
+      "createdAt": "2026-12-03T15:48:42.178000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "7851 is terrible",
+      "createdAt": "2026-12-03T15:49:02.699000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Let's not propagate 7702 way of doing things forward; is expensive",
+      "createdAt": "2026-12-03T15:50:40.965000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Double cold account lookup per EOA tx",
+      "createdAt": "2026-12-03T15:51:37.242000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gurukamath",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "<@1126229231572094976> mentioned on the ACDE that only a part of the SETCODEFROM proposal is essential to PQ. I'm not sure about the details there, so interested in hearing more from him. \n\nBut I was wondering if we could borrow SETCODEFROM like behaviour into the default account behaviour on frames (without the opcode). Downside being a one time upgrade potentially",
+      "createdAt": "2026-12-03T15:51:57.769000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> this will essentially be the first time that accounts can change from one arbitrary code hash to another.\n\n7702 let's you do that (so would 7851 )\n\n`keccak256(0xef0100 || D)`",
+      "createdAt": "2026-12-03T15:58:46.031000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "and you can change D",
+      "createdAt": "2026-12-03T15:58:54.831000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "So you are already screwed if you store the codehash and the alternatives also cause the same issue",
+      "createdAt": "2026-12-03T16:00:50.077000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "tl;dr codehashes are already mutable (from 7702)",
+      "createdAt": "2026-12-03T16:09:02.230000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gurukamath",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "fair",
+      "createdAt": "2026-12-03T16:09:31.589000+00:00",
+      "attachments": []
+    }
+  ]
+}

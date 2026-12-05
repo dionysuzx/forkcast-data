@@ -1,0 +1,630 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl",
+  "date": "2026-12-04",
+  "messageCount": 76,
+  "sourceHash": "8f2397c1a967b14399cc8153d0d97042f49792afbdacd5564cf79b0a16398be4",
+  "searchText": "Thanks for letting us know! We'll do it asap and let you know when it's done As a general point, https://eips.ethereum.org/EIPS/eip-7870 only uses the word \"requirement\" twice. It has, in general, \"recommended specs\" or \"recommendations\", instead. That is, these are not phrased as minima. I see. version 0.20.0 of leanVM will have a `set_low_memory` method to keep the old behaviour, for memory constrained machines. ready tonight Just checked with the team. A PR with supportt for telemetry was merged today into `pq-devnet-2`. I'll backport to `pq-devnet-1` Breakout call (Dec 4th) Checked the live data: both ethlambda nodes are now sending wire 0.5 PQ measurements into Xatu. I haven't seen CL events yet, so the next check is whether the backport includes `cl` and the deployed config enables `--telemetry-events=pq,cl`. Could be configuration or collection rather than missing code. Put the observed coverage and suggested checks here: https://gist.github.com/ethDreamer/386c00f971cd7fb1e4c2b72627da758a <@281967554572976128> <@433455539632996364> <@560697953497645056> <@&1573153274616356916> **Plan for Tuesday 08.12: three devnets in one day** We're increasing the scope. Everyone got the `pq-devnet-2` work done sooner than expected, we still have enough time before Tuesday, and thanks to <@554799849288105986> we now have the metrics to do a proper analysis. So instead of one network we run three. Same 65,536 validators, same keys, same node layout, same client split and spec targets each time. Only the aggregate proof transport changes, one change per network: 1. **pq-devnet-2**: gossipsub baseline. Branch `pq-devnet-2`. 2. **pq-devnet-2-waggle** (a few hours later): WOOF over waggle (EIP-8529, https://github.com/ethereum/EIPs/pull/12792). Branch `pq-devnet-2-waggle`. 3. **pq-devnet-2-waggle-announce-pull** (a few hours after that): WOOF + announce and pull. Branch `pq-devnet-2-waggle-announce-pull`. Spec sheet: https://notes.ethereum.org/@ethpandaops/pq-devnet-2 **All three networks run exactly the same network config.** The point is a network analysis under the same load and architecture, with the transport as the only variable. That only works if every client is on all three, so it is essential that everyone implements everything: a client missing from the second or third network changes the load and makes the comparison worthless. **What we need from you** - All three branches, with images, before Tuesday. The two waggle branches are based on `pq-devnet-2` and keep the telemetry. - `pq-devnet-2` needs ERC-8517/8519 keys, `X_COMMITTEE_COUNTS`, `expiry_epoch` and telemetry `eth.telemetry/0.5` with both the `pq` and `cl` profiles. - <@439032863904628745> we need the WOOF wire format frozen and a commit hash to target by Monday, plus a clear definition of \"announce and pull\" for the third network (segmented, push window 0?). - Please test locally first; 65k validators on 182 nodes is expensive to relaunch: `kurtosis run --image-download always --enclave pq-devnet-2 github.com/ethpandaops/ethereum-package@pq --args-file https://raw.githubusercontent.com/ethpandaops/ethereum-package/pq/.github/tests/pq-devnet-2.yaml` i'm totally gonna need to come up with metrics that work for waggle and have clients implement those if this is our plan well.. maybe just lighthouse sounds like a plan for weekend let’s go Sure. For those who skipped the message about wire format please read it here https://discord.com/channels/595666850260713488/1569690422010191873/1578021321948794970 and leave feedback if you want to change anything plus a clear definition of \"announce and pull\" for the third network (segmented, push window 0?). WOOF Announce & Pull: PUSH_PHASE=0ms, REQUEST_DELAY=0ms WOOF with pushes: PUSH_PHASE=250ms, REQUEST_DELAY=100ms <@439032863904628745> what do you think about plain announce and pull with full aggregate messages? i.e. no WOOF IMO its still should be on top of waggle (to save 1 RTT for each request) if we want to do it. In simulations it gives the lowest bandwidth. Segmented announce & pull consumes 20% more bandwidth (in my setup). With staggered aggregations segmented announce & pull mostly has the lower latency (especially for the proofs by first aggregators, in my sims difference is about 30%). Also in adversarial conditions (e.g. if we have some portion of withholding nodes not responding to requests) with full messages announce & pull we are wasting more time. In such scenarios we are waiting until request deadline before starting a new one. With segmentation we are requesting smaller messages from multiple peers, so it is less critical if one peer fails to serve a request > In simulations it gives the lowest bandwidth. Segmented announce & pull consumes 20% more bandwidth (in my setup). With staggered aggregations segmented announce & pull mostly has the lower latency (especially for the proofs by first aggregators, in my sims difference is about 30%). Do you have a bandwidth saturation graphs for your simulation? mind sharing? Re. leanVM, I am backporting 0.19.x compatible fixes from https://github.com/leanEthereum/leanVM `main` onto https://github.com/gattaca-com/leanVM/tree/bindings-v0.19 , we are **probably** going to use this version only average bytes sent numbers https://discord.com/channels/595666850260713488/1569690422010191873/1577677959660183624 <@520034910149410861> an honest question and don't laugh at me for this. But what about shipping just the available chain part of DC? Ditch entirely finality. Forget about aggregation entirely. Keep the forkchoice rule and move to PQ trivially without any of the hard bottlenecks at the cost of losing finality until we solve the P2P part? Causing long reorgs would still be both attributable and very costly It would be a much simpler fork to test and deploy and we can actually consider this as a step towards full DC that not only introduces XMSS as a primitive but also ditches ffg in the same place I told you not to laugh! It's not impossible I guess but feels a bit uncomfortable for the whole thing to *indefinitely* rely on small committees and locks, rather than just at the tip or during nonfinality. Besides, a couple of other specific challenges: - What about all the things that rely on some form of finality? Offchain I guess they could change to some looser confirmation - the committee selection rules I am working on right now depend on... finality. Could do it differently, e.g. use one day old snapshots or something that we feel is safe enough. I guess overall nodes could \"locally finalize\" when they have something canonical for long enough and ignore other chains, to a similar effect as actual finality I think it will eventually become more complicated, not just uncomfortable, than deliver it with FG I would propose to use announce and pull for the FG part, a protocol with an unknown security properties, but with the minimal possible bandwidth consumption rather than having no FG at all btw, as we have started this conversation, will PTC committee size of 16 validators still be enough to protect a proposer? PTC votes would be a pain for any PQ-CL We got rid of PTC votes in the block? outside a block on a global topic it seems to be problematic I guess the main difficulty of the FG part is it needs leanVM? Whereas in principle AC only could do without yes this is the core of my radical proposal but you mentioned network in your original message, not compute We could make finality very long rather than eliminate it though, if that turned out to be the main issue. With 100k validators it could be like 3-6x longer than today or something. Also yeah we could do announce and pull for everything, including blocks, and pay with some latency for minimizing bandwidth we have some time to aggregate attestations and then do recursion, we can do this in the first part of a slot, where latency critical things are happening guys this is crazy, there is no world where we should be removing finality > Also yeah we could do announce and pull for everything, including blocks, and pay with some latency for minimizing bandwidth I would rather keep AC critical messages like blocks and head votes on gossip, at least them Although, there is one, when the AI day is now, but I hope it's not the case yep, and removing entirely the aggregation traffic is a plus 1 Worst case we could build finality with the AC committee's votes I reckon Alternatively, both for FFG or DC, another rather big change: my understanding is that we are comfortable with the single attestation traffic and it's aggregates that are causing trouble. Aggregation has a compute part that can be carried in the background and a broadcast time is bloating our P2P stack. How about assigning aggregators with a lookahead as we talked about already but keeping them somewhat stable for a few slots. Each aggregator keeps aggregating their committee and they **only** release when they have received 2/3 of the votes. For FFG this would be a problem because these votes need to be on chain for forkchoice and a proper view of forkchoice will require to be subscribed to enough committees. With DC we could eliminiate most of the aggregation traffic without affecting finality time we can certainly make emergency plans but literally no one is even half-considering doing this on the fast path of their pq transitions nah, that's no finality at all you guys should start a thread on this i am not much concerned about neither compute nor bandwidth for FG, we can even have a larger round than the epoch today -- that's gonna be complicated but doable. We can increase bandwidth requirement for attester nodes from 50/25 to 100/50 -- i would even compromise that to keep FG yeah just increasing finality time solves the bandwidth issue on both FFG or DC, still, if it's mostly the aggregate traffic, then not sending aggregates at all until they are large enough to finalize seems net positive. Even more in DC where you don't need them at all for forkchoice. Regarding this question, you are worried about the pure PTC signature traffic? I believe PTC is mostly to protect the builder more than the proposer. I need to run numbers but intuition is that it should be relatively simple to reorg payloads with a PTC of 16 didn’t we already see some improvement with staggered aggregators on devnet 1? and we might see more with announce and pull, do we think that still won’t be enough? yes, it would be really helpful if you run numbers and come up with a minimal viable PTC size 🙏 I am not sure what \"viable\" means here, but to get a majority with 16 this is the distribution: ``` ┌───────┬────────────────────┬─────────────┬────────────────────────────────┐ │ Stake │ Chance of 8+ seats │ Roughly │ Expected time until it happens │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 10% │ 0.006% │ 1 in 16,300 │ 2.3 days │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 20% │ 0.70% │ 1 in 143 │ 29 minutes │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 25% │ 2.7% │ 1 in 37 │ 7.4 minutes │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 33.3% │ 12.7% │ 1 in 8 │ 1.6 minutes │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 40% │ 28.4% │ 1 in 3.5 │ 42 seconds │ ├───────┼────────────────────┼─────────────┼────────────────────────────────┤ │ 50% │ 59.8% │ 1 in 1.7 │ 20 seconds │ └───────┴────────────────────┴─────────────┴────────────────────────────────┘ ``` and you probably need only 4 seats to reorg a payload with a PTC of 16 so those numbers are strong upper bound what's your worry mostly here? that the bandwidth consumption is very high or that it uses the bandwidth at the same time as aggregates? or something else? let's move to a thread ptc votes have now 6 seconsd to propagate Sharing here as well for visibility. I suggest we fix WOOF version for waggle devnets ",
+  "excerpts": [
+    {
+      "author": "ivanlitteri",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Thanks for letting us know! We'll do it asap and let you know when it's done",
+      "createdAt": "2026-12-04T01:08:35.140000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "tersec",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "As a general point, https://eips.ethereum.org/EIPS/eip-7870 only uses the word \"requirement\" twice. It has, in general, \"recommended specs\" or \"recommendations\", instead. That is, these are not phrased as minima.",
+      "createdAt": "2026-12-04T01:09:08.359000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "t.wambsgans",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I see. version 0.20.0 of leanVM will have a `set_low_memory` method to keep the old behaviour, for memory constrained machines. ready tonight",
+      "createdAt": "2026-12-04T01:12:16.943000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ivanlitteri",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Just checked with the team. A PR with supportt for telemetry was merged today into  `pq-devnet-2`. I'll backport to `pq-devnet-1`",
+      "createdAt": "2026-12-04T01:25:10.447000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Breakout call (Dec 4th)",
+      "createdAt": "2026-12-04T02:39:10.078000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Checked the live data: both ethlambda nodes are now sending wire 0.5 PQ measurements into Xatu. I haven't seen CL events yet, so the next check is whether the backport includes `cl` and the deployed config enables `--telemetry-events=pq,cl`. Could be configuration or collection rather than missing code.\n\nPut the observed coverage and suggested checks here: https://gist.github.com/ethDreamer/386c00f971cd7fb1e4c2b72627da758a",
+      "createdAt": "2026-12-04T07:30:08.867000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@281967554572976128> <@433455539632996364> <@560697953497645056>",
+      "createdAt": "2026-12-04T08:29:18.790000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@&1573153274616356916> **Plan for Tuesday 08.12: three devnets in one day**\n\nWe're increasing the scope. Everyone got the `pq-devnet-2` work done sooner than expected, we still have enough time before Tuesday, and thanks to <@554799849288105986> we now have the metrics to do a proper analysis. So instead of one network we run three.\n\nSame 65,536 validators, same keys, same node layout, same client split and spec targets each time. Only the aggregate proof transport changes, one change per network:\n\n1. **pq-devnet-2**: gossipsub baseline. Branch `pq-devnet-2`.\n2. **pq-devnet-2-waggle** (a few hours later): WOOF over waggle (EIP-8529, https://github.com/ethereum/EIPs/pull/12792). Branch `pq-devnet-2-waggle`.\n3. **pq-devnet-2-waggle-announce-pull** (a few hours after that): WOOF + announce and pull. Branch `pq-devnet-2-waggle-announce-pull`.\n\nSpec sheet: https://notes.ethereum.org/@ethpandaops/pq-devnet-2\n\n**All three networks run exactly the same network config.** The point is a network analysis under the same load and architecture, with the transport as the only variable. That only works if every client is on all three, so it is essential that everyone implements everything: a client missing from the second or third network changes the load and makes the comparison worthless.\n\n**What we need from you**\n- All three branches, with images, before Tuesday. The two waggle branches are based on `pq-devnet-2` and keep the telemetry.\n- `pq-devnet-2` needs ERC-8517/8519 keys, `X_COMMITTEE_COUNTS`, `expiry_epoch` and telemetry `eth.telemetry/0.5` with both the `pq` and `cl` profiles.\n- <@439032863904628745> we need the WOOF wire format frozen and a commit hash to target by Monday, plus a clear definition of \"announce and pull\" for the third network (segmented, push window 0?).",
+      "createdAt": "2026-12-04T09:06:08.623000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "- Please test locally first; 65k validators on 182 nodes is expensive to relaunch:\n`kurtosis run --image-download always --enclave pq-devnet-2 github.com/ethpandaops/ethereum-package@pq --args-file https://raw.githubusercontent.com/ethpandaops/ethereum-package/pq/.github/tests/pq-devnet-2.yaml`",
+      "createdAt": "2026-12-04T09:06:19.306000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i'm totally gonna need to come up with metrics that work for waggle and have clients implement those if this is our plan",
+      "createdAt": "2026-12-04T09:07:49.762000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "well.. maybe just lighthouse",
+      "createdAt": "2026-12-04T09:08:02.707000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "sounds like a plan for weekend",
+      "createdAt": "2026-12-04T09:11:10.629000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "let’s go",
+      "createdAt": "2026-12-04T09:11:12.674000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Sure.\n\nFor those who skipped the message about wire format please read it here https://discord.com/channels/595666850260713488/1569690422010191873/1578021321948794970 and leave feedback if you want to change anything",
+      "createdAt": "2026-12-04T10:01:52.212000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "plus a clear definition of \"announce and pull\" for the third network (segmented, push window 0?).\n\nWOOF Announce & Pull: PUSH_PHASE=0ms, REQUEST_DELAY=0ms\nWOOF with pushes: PUSH_PHASE=250ms, REQUEST_DELAY=100ms",
+      "createdAt": "2026-12-04T10:44:27.144000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@439032863904628745> what do you think about plain announce and pull with full aggregate messages? i.e. no WOOF",
+      "createdAt": "2026-12-04T11:22:20.283000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "IMO its still should be on top of waggle (to save 1 RTT for each request) if we want to do it.\n\nIn simulations it gives the lowest bandwidth. Segmented announce & pull consumes 20% more bandwidth (in my setup). With staggered aggregations segmented announce & pull mostly has the lower latency (especially for the proofs by first aggregators, in my sims difference is about 30%).\n\nAlso in adversarial conditions (e.g. if we have some portion of withholding nodes not responding to requests) with full messages announce & pull we are wasting more time. In such scenarios we are waiting until request deadline before starting a new one. With segmentation we are requesting smaller messages from multiple peers, so it is less critical if one peer fails to serve a request",
+      "createdAt": "2026-12-04T11:41:17.443000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "> In simulations it gives the lowest bandwidth. Segmented announce & pull consumes 20% more bandwidth (in my setup). With staggered aggregations segmented announce & pull mostly has the lower latency (especially for the proofs by first aggregators, in my sims difference is about 30%).\n\nDo you have a bandwidth saturation graphs for your simulation? mind sharing?",
+      "createdAt": "2026-12-04T11:43:28.795000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "bronek_90134",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Re. leanVM, I am backporting 0.19.x compatible fixes from https://github.com/leanEthereum/leanVM `main` onto https://github.com/gattaca-com/leanVM/tree/bindings-v0.19 , we are **probably** going to use this version",
+      "createdAt": "2026-12-04T11:44:50.052000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "only average bytes sent numbers https://discord.com/channels/595666850260713488/1569690422010191873/1577677959660183624",
+      "createdAt": "2026-12-04T11:45:47.559000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@520034910149410861> an honest question and don't laugh at me for this. But what about shipping just the available chain part of DC? Ditch entirely finality. Forget about aggregation entirely. Keep the forkchoice rule and move to PQ trivially without any of the hard bottlenecks at the cost of losing finality until we solve the P2P part? Causing long reorgs would still be both attributable and very costly",
+      "createdAt": "2026-12-04T11:53:00.028000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It would be a much simpler fork to test and deploy and we can actually consider this as a step towards full DC that not only introduces XMSS as a primitive but also ditches ffg in the same place",
+      "createdAt": "2026-12-04T11:54:20.426000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I told you not to laugh!",
+      "createdAt": "2026-12-04T12:00:10.036000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It's not impossible I guess but feels a bit uncomfortable for the whole thing to *indefinitely* rely on small committees and locks, rather than just at the tip or during nonfinality. Besides, a couple of other specific challenges:\n- What about all the things that rely on some form of finality? Offchain I guess they could change to some looser confirmation\n- the committee selection rules I am working on right now depend on... finality. Could do it differently, e.g. use one day old snapshots or something that we feel is safe enough. I guess overall nodes could \"locally finalize\" when they have something canonical for long enough and ignore other chains, to a similar effect as actual finality",
+      "createdAt": "2026-12-04T12:06:29.936000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think it will eventually become more complicated, not just uncomfortable, than deliver it with FG",
+      "createdAt": "2026-12-04T12:08:04.402000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I would propose to use announce and pull for the FG part, a protocol with an unknown security properties, but with the minimal possible bandwidth consumption rather than having no FG at all",
+      "createdAt": "2026-12-04T12:11:21.693000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "btw, as we have started this conversation, will PTC committee size of 16 validators still be enough to protect a proposer? PTC votes would be a pain for any PQ-CL",
+      "createdAt": "2026-12-04T12:13:49.555000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We got rid of PTC votes in the block?",
+      "createdAt": "2026-12-04T12:20:28.491000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "outside a block on a global topic it seems to be problematic",
+      "createdAt": "2026-12-04T12:22:26.211000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I guess the main difficulty of the FG part is it needs leanVM? Whereas in principle AC only could do without",
+      "createdAt": "2026-12-04T12:24:51.875000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yes this is the core of my radical proposal",
+      "createdAt": "2026-12-04T12:25:17.084000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "but you mentioned network in your original message, not compute",
+      "createdAt": "2026-12-04T12:25:59.096000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We could make finality very long rather than eliminate it though, if that turned out to be the main issue. With 100k validators it could be like 3-6x longer than today or something. Also yeah we could do announce and pull for everything, including blocks, and pay with some latency for minimizing bandwidth",
+      "createdAt": "2026-12-04T12:27:00.972000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we have some time to aggregate attestations and then do recursion, we can do this in the first part of a slot, where latency critical things are happening",
+      "createdAt": "2026-12-04T12:27:32.705000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "guys this is crazy, there is no world where we should be removing finality",
+      "createdAt": "2026-12-04T12:28:25.419000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "> Also yeah we could do announce and pull for everything, including blocks, and pay with some latency for minimizing bandwidth\n\nI would rather keep AC critical messages like blocks and head votes on gossip, at least them",
+      "createdAt": "2026-12-04T12:28:33.868000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Although, there is one, when the AI day is now, but I hope it's not the case",
+      "createdAt": "2026-12-04T12:30:01.182000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yep, and removing entirely the aggregation traffic is a plus 1",
+      "createdAt": "2026-12-04T12:30:05.815000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yannvonlanthen",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Worst case we could build finality with the AC committee's votes I reckon",
+      "createdAt": "2026-12-04T12:30:20.313000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Alternatively, both for FFG or DC, another rather big change: my understanding is that we are comfortable with the single attestation traffic and it's aggregates that are causing trouble. Aggregation has a compute part that can be carried in the background and a broadcast time is bloating our P2P stack. How about assigning aggregators with a lookahead as we talked about already but keeping them somewhat stable for a few slots. Each aggregator keeps aggregating their committee and they **only** release when they have received 2/3 of the votes. For FFG this would be a problem because these votes need to be on chain for forkchoice and a proper view of forkchoice will require to be subscribed to enough committees. With DC we could eliminiate most of the aggregation traffic without affecting finality time",
+      "createdAt": "2026-12-04T12:30:36.465000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we can certainly make emergency plans but literally no one is even half-considering doing this on the fast path of their pq transitions",
+      "createdAt": "2026-12-04T12:30:48.396000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "nah, that's no finality at all",
+      "createdAt": "2026-12-04T12:30:50.541000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "you guys should start a thread on this",
+      "createdAt": "2026-12-04T12:31:30.594000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i am not much concerned about neither compute nor bandwidth for FG, we can even have a larger round than the epoch today -- that's gonna be complicated but doable. We can increase bandwidth requirement for attester nodes from 50/25 to 100/50 -- i would even compromise that to keep FG",
+      "createdAt": "2026-12-04T12:33:36.982000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yeah just increasing finality time solves the bandwidth issue on both FFG or DC, still, if it's mostly the aggregate traffic, then not sending aggregates at all until they are large enough to finalize seems net positive. Even more in DC where you don't need them at all for forkchoice.",
+      "createdAt": "2026-12-04T12:37:39.227000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Regarding this question, you are worried about the pure PTC signature traffic?",
+      "createdAt": "2026-12-04T12:40:27.601000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I believe PTC is mostly to protect the builder more than the proposer.  I need to run numbers but intuition is that it should be relatively simple to reorg payloads with a PTC of 16",
+      "createdAt": "2026-12-04T12:43:49.861000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "didn’t we already see some improvement with staggered aggregators on devnet 1? and we might see more with announce and pull, do we think that still won’t be enough?",
+      "createdAt": "2026-12-04T12:43:50.256000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yes, it would be really helpful if you run numbers and come up with a minimal viable PTC size 🙏",
+      "createdAt": "2026-12-04T12:45:49.898000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I am not sure what \"viable\" means here, but to get a majority with 16 this is the distribution:\n```\n┌───────┬────────────────────┬─────────────┬────────────────────────────────┐\n│ Stake │ Chance of 8+ seats │   Roughly   │ Expected time until it happens │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 10%   │ 0.006%             │ 1 in 16,300 │ 2.3 days                       │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 20%   │ 0.70%              │ 1 in 143    │ 29 minutes                     │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 25%   │ 2.7%               │ 1 in 37     │ 7.4 minutes                    │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 33.3% │ 12.7%              │ 1 in 8      │ 1.6 minutes                    │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 40%   │ 28.4%              │ 1 in 3.5    │ 42 seconds                     │\n├───────┼────────────────────┼─────────────┼────────────────────────────────┤\n│ 50%   │ 59.8%              │ 1 in 1.7    │ 20 seconds                     │\n└───────┴────────────────────┴─────────────┴────────────────────────────────┘\n```",
+      "createdAt": "2026-12-04T12:47:30.220000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "and you probably need only 4 seats to reorg a payload with a PTC of 16",
+      "createdAt": "2026-12-04T12:48:18.073000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "so those numbers are  strong upper bound",
+      "createdAt": "2026-12-04T12:48:27.349000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "what's your worry mostly here? that the bandwidth consumption is very high or that it uses the bandwidth at the same time as aggregates?",
+      "createdAt": "2026-12-04T12:49:07.091000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "or something else?",
+      "createdAt": "2026-12-04T12:49:11.540000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "let's move to a thread",
+      "createdAt": "2026-12-04T12:49:33.445000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "ptc votes have now 6 seconsd to propagate",
+      "createdAt": "2026-12-04T12:49:33.803000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Sharing here as well for visibility. I suggest we fix WOOF version for waggle devnets as in the message https://discord.com/channels/595666850260713488/1569690422010191873/1578407702483304458",
+      "createdAt": "2026-12-04T13:50:33.286000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We need to change the config for pq-devnet-2 so we don't stress bandwidth the hardest on the first epoch. Change from:\n```\nX_COMMITTEE_COUNTS: [16, 8, 4, 2, 1]\n```\nto\n```\nX_COMMITTEE_COUNTS: [1, 2, 4, 8, 16]\n```",
+      "createdAt": "2026-12-04T15:47:22.333000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@412614104222531604> ^",
+      "createdAt": "2026-12-04T15:49:01.981000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "And according to mark, this will require recomputing the genesis state if you've already done that.",
+      "createdAt": "2026-12-04T16:27:14.367000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Also, I'd like to confirm that bandwidth is the expected bottleneck in this devnet?",
+      "createdAt": "2026-12-04T16:27:52.299000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@755590043632140352> <@425572898787426305> I'd like to discuss [this commit](https://github.com/ethereum/consensus-specs/commit/ff45dcf0a32cf78522244d6b6dc2b46ed01a5380) I made yesterday. I'm worried about the following path:\n* Pick any BLS-format pubkey `L`.\n* Make a normal, non-legacy deposit for `XMSS_DEPOSIT_PREFIX + keccak256(L + LEGACY_XMSS_PUBKEY_DOMAIN)`. This goes through churn once and creates an ordinary validator that is not exited.\n* Every later legacy deposit naming `L` resolves to that validator through `compute_deposit_pubkey` and tops it up with no churn.\nWe could change this so that it only applies to new validators, but at this point I feel like the benefit is really small. For new validators, most would submit an initial 1 ETH deposit (which would skip the churn) and follow up with a 31 to 2047 ETH deposit (which wouldn't skip the churn).",
+      "createdAt": "2026-12-04T16:33:51.819000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ivanlitteri",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://github.com/ethpandaops/pq-devnets/pull/53",
+      "createdAt": "2026-12-04T16:55:54.830000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dhanush0512",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://eipsinsight.com/calls/one-off-pqcl/007?tab=overview#notes",
+      "createdAt": "2026-12-04T17:07:09.503000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@427491045308235776> <@425572898787426305> claude is telling me that DC depends on leaf checks...",
+      "createdAt": "2026-12-04T17:17:29.022000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "4a83ad79e869c86feec19bce8bc3caa425aad6dc3226159ca9a630013dc47b9f"
+        }
+      ]
+    },
+    {
+      "author": "wolovim",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://forkcast.org/calls/pqcl/007/",
+      "createdAt": "2026-12-04T17:30:55.575000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Haven’t done that already. Will keep in mind. This will be setup on tuesday.",
+      "createdAt": "2026-12-04T19:06:56.908000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "wanna make sure tho that nobody hardcoded in the values and people actually take it as a config map",
+      "createdAt": "2026-12-04T19:07:18.796000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "t.wambsgans",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "For single-layer XMSS (with 2^32 lifetime), there are 3 possibilities:",
+      "createdAt": "2026-12-04T21:49:10.792000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "t.wambsgans",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "",
+      "createdAt": "2026-12-04T21:52:32.544000+00:00",
+      "attachments": [
+        {
+          "type": "image/webp",
+          "origin_name": "image.png",
+          "content": "babf32488b3ea394c375acb269802d1b87f4269db4d8a8e6d47006da4685ff48"
+        }
+      ]
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I would still go with the 1.5KB variant as a default, and then change if <@857052906495017000> / <@439032863904628745> provide simulations that show the 1KB option is better or in general that its better to optimise for bandwidth in this case",
+      "createdAt": "2026-12-04T22:34:18.145000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Agree. To interpret that table from the latency perpective, am I just looking at the number of hashes? How much is it perfectly parallelizable?",
+      "createdAt": "2026-12-04T22:37:54.677000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yep would say number of hashes",
+      "createdAt": "2026-12-04T22:42:03.611000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "MTU is overrated. I also find it a bit absurd that a community that was happily defining everything on top of the libp2p p2p abstraction with overhead and inefficiencies all over the place is now obsessed with low-level cross-layer packet level networking optimizations. These things have their place in a stack, and have their tricks and benfits, but there must be a better use of resources than everyone trying to understand how IP and UDP works in networks.",
+      "createdAt": "2026-12-04T22:44:30.450000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "t.wambsgans",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "ready in a few hours",
+      "createdAt": "2026-12-04T23:08:17.978000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think we can broadly forget about MTU, it would mainly be good to know what is the relationship between the signature size and the total latency within a committee (to generate the proof for the committee) and the total latency to include the aggregates in a block.\n\nPerhaps there’s a dip in the graph and we attribute that to MTU 🙂",
+      "createdAt": "2026-12-04T23:13:46.297000+00:00",
+      "attachments": []
+    }
+  ]
+}

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl",
   "date": "2026-12-02",
-  "messageCount": 14,
-  "sourceHash": "7a6710bcc36be7e980097d1fd013a660715705be46a5bdef64e3413804809fe4",
-  "searchText": "<@84562395988508672> is there a way to spin up otel listener in kurtosis or something before hand, or can only test on devnet-1? pq-devnet-2 Just want to point out that we need all the measurement stuff on `pq-devnet-1` so that <@84562395988508672> and I can test your implementation and any gaps in the measurement infrastructure before we launch `pq-devnet-2`. I am still adding a couple things to the measurement spec but I hope to be done soon yes but id prefer to know its not completely non functional before pushing to devnet-1 I'm not saying don't test it first, I'm saying that I need all clients to implement this for `pq-devnet-1` so that we can debug. The point is that it's actually required before `pq-devnet-2` and we'll need everyone to implement **both** the `pq` and `cl` measurement profiles FYI to all implementing the new telemetry stuff, this Kurtosis PR has an easy way to check your implementation of the events for soundness 🙌 https://github.com/ethpandaops/ethereum-package/pull/1551 Examples https://github.com/ethpandaops/ethereum-package/blob/feat/telemetry-events-weaver/docs/telemetry-events.md Is there a spec? I mean, I’ve seen the pq at least but for the cl? it's in the same spec https://github.com/ethDreamer/pq-measurement-spec <@554799849288105986> quick question on the measurement spec. `late` on `pq.duty_completed` is true if we publish after the scheduled broadcast/proposal time. but for a proposal the scheduled time is the slot start, so a block is always published after it, and late is always true. same for aggregates on our side since we only start at the scheduled time. looks like lighthouse does the same comparison. is that intended? or should the scheduled time be a deadline rather than the earliest time, or should there be some tolerance? right now the flag doesn't tell us much. there should be a level of otel data exporting from teku on devnet-1. Its not complete yet but probably adequate to see it's functioning. need to build more out tomorrow there should be a level of otel data",
+  "messageCount": 31,
+  "sourceHash": "08f6c9b21d94622235d64406f4d4b7be97a299ff8eb34d780a0cccf03dd72971",
+  "searchText": "<@84562395988508672> is there a way to spin up otel listener in kurtosis or something before hand, or can only test on devnet-1? pq-devnet-2 Just want to point out that we need all the measurement stuff on `pq-devnet-1` so that <@84562395988508672> and I can test your implementation and any gaps in the measurement infrastructure before we launch `pq-devnet-2`. I am still adding a couple things to the measurement spec but I hope to be done soon yes but id prefer to know its not completely non functional before pushing to devnet-1 I'm not saying don't test it first, I'm saying that I need all clients to implement this for `pq-devnet-1` so that we can debug. The point is that it's actually required before `pq-devnet-2` and we'll need everyone to implement **both** the `pq` and `cl` measurement profiles FYI to all implementing the new telemetry stuff, this Kurtosis PR has an easy way to check your implementation of the events for soundness 🙌 https://github.com/ethpandaops/ethereum-package/pull/1551 Examples https://github.com/ethpandaops/ethereum-package/blob/feat/telemetry-events-weaver/docs/telemetry-events.md Is there a spec? I mean, I’ve seen the pq at least but for the cl? it's in the same spec https://github.com/ethDreamer/pq-measurement-spec <@554799849288105986> quick question on the measurement spec. `late` on `pq.duty_completed` is true if we publish after the scheduled broadcast/proposal time. but for a proposal the scheduled time is the slot start, so a block is always published after it, and late is always true. same for aggregates on our side since we only start at the scheduled time. looks like lighthouse does the same comparison. is that intended? or should the scheduled time be a deadline rather than the earliest time, or should there be some tolerance? right now the flag doesn't tell us much. there should be a level of otel data exporting from teku on devnet-1. Its not complete yet but probably adequate to see it's functioning. need to build more out tomorrow there should be a level of otel data Would be great if all devs pushed their otel work on pq devnet 1 branches so we can test it before the next devnet. we now have otel traces flowing from lighthouse, prysm and teku on pq-devnet-1 🎉 all following mark's spec https://github.com/ethDreamer/pq-measurement-spec (eth.telemetry/0.3), and the numbers line up across all three the rest of you need to get this sorted before pq-devnet-2 (aiming for next tuesday): - lodestar <@1035747431461167125> <@586161934425128960> - nimbus <@785811170387951616> - grandine <@498331483732312075> - ethlambda <@560697953497645056>: #942 is the old schema 1 file export, we need the otlp one from mark's spec - silver <@1391753260544557126> what we need: otlp logs to http://xatu-sentry:4317 (grpc), OTEL_RESOURCE_ATTRIBUTES=eth.node.id=<host>, and a flag to turn it on (teku uses --telemetry-events=pq,cl, prysm --telemetry-events=pq). ping me when you have a branch and we'll flip it on in devnet-1 to check it against the other three we now have otel traces flowing from Good catch—you’re right. The spec conflated the scheduled publication time with a deadline, and Lighthouse followed that definition. **Published a fix in `eth.telemetry/0.4`:** - Removed `late`. - Replaced `broadcast_unix_ns` / `proposal_unix_ns` with `scheduled_publish_unix_ns`: the nominal publication target, not a hard deadline. - Kept `published_at` as the actual publication handoff. We can measure the delay directly and apply common thresholds in analysis, without hidden per-client tolerances. - `missed_deadline` means the client actually abandoned the duty. It now requires `deadline_unix_ns` identifying the cutoff that caused abandonment. Migration guide: https://github.com/ethDreamer/pq-measurement-spec/blob/main/SCHEMA_0_4.md Published commit: `3b9eb6b` **Lighthouse and Xatu updates are in progress.** Xatu will accept both 0.3 and 0.4 during rollout; deploy receiver support before enabling 0.4 emitters. Gossip bandwidth metrics are unchanged. Client teams: please update to `eth.telemetry/0.4` using the migration guide above. for the metrics `pq.operation_admitted` and `pq.operation_completed` with the `committee` workload: in silver we call leanVM in batches as attestations arrive - adding batches of new signatures to the proof. So we are going to emit these events for each batch of signatures sent to leanVM. Is that going to mess up the stats? (this approach: https://discordapp.com/channels/595666850260713488/1569690373633216644/1572665095849254942) xatu is rolled out to 0.4 can we get a status report from the clients that are working on this feature please ? <@1257246783503994940> Reviewed Silver’s new 0.4 build (`01f55d9`). Found a few measurement gaps worth fixing: `cl` is still unsupported, proposal/unsuccessful committee duties lack completion events, and `committees_per_slot` reports the maximum rather than the actual count. There’s also a small rejection-counter attribution fix. Source links and suggested fixes: https://gist.github.com/ethDreamer/40aff1b52a2631f67e6f2683cc7f95f7 This is a source review, not a live conformance test. Your per-call measurements for incremental committee proving are useful—keep them linked to the duty and previous proof. Thanks - I don't intend adding the `cl` metrics because its a bit of a pita for us - it looked like pq and bandwidth are the more important? or these internal progress metrics are also relevant to pq? `bandwidth` isn't required as we only need it on a small subset of nodes but `cl` is required for all nodes so we can get accurate latency measurements. we're requiring both `cl` and `pq` profiles internal latencies in clients? or is there a way of correlating send and receive of individual messages across clients? I can try and ads these `cl` ones Yes the `cl` metrics add broadcast times among other things with substantially reduces uncertainty in our propagation / latency measurements and will really help compare against the proposed networking changes my token budget 💸 my token budget 💸 Hey all, I've made some updates to the PQ Consensus Signatures draft EIP. I would like to make a pull request for this soonish. Feedback would be appreciated. https://github.com/jtraglia/EIPs/blob/pq-consensus-signatures/EIPS/eip-draft_pq_consensus_signatures.md",
   "excerpts": [
     {
       "author": ".paulharris",
@@ -116,6 +116,142 @@
       "parent": "",
       "content": "there should be a level of otel data",
       "createdAt": "2026-12-02T09:07:06.240000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Would be great if all devs pushed their otel work on pq devnet 1 branches so we can test it before the next devnet.",
+      "createdAt": "2026-12-02T10:37:36.633000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we now have otel traces flowing from lighthouse, prysm and teku on pq-devnet-1 🎉 all following mark's spec https://github.com/ethDreamer/pq-measurement-spec (eth.telemetry/0.3), and the numbers line up across all three\n\nthe rest of you need to get this sorted before pq-devnet-2 (aiming for next tuesday):\n\n- lodestar <@1035747431461167125> <@586161934425128960>\n- nimbus <@785811170387951616>\n- grandine <@498331483732312075>\n- ethlambda <@560697953497645056>: #942 is the old schema 1 file export, we need the otlp one from mark's spec\n- silver <@1391753260544557126>\n\nwhat we need: otlp logs to http://xatu-sentry:4317 (grpc), OTEL_RESOURCE_ATTRIBUTES=eth.node.id=<host>, and a flag to turn it on (teku uses --telemetry-events=pq,cl, prysm --telemetry-events=pq). ping me when you have a branch and we'll flip it on in devnet-1 to check it against the other three",
+      "createdAt": "2026-12-02T10:54:41.585000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "samcm",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we now have otel traces flowing from",
+      "createdAt": "2026-12-02T11:35:44.993000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Good catch—you’re right. The spec conflated the scheduled publication time with a deadline, and Lighthouse followed that definition.\n\n**Published a fix in `eth.telemetry/0.4`:**\n- Removed `late`.\n- Replaced `broadcast_unix_ns` / `proposal_unix_ns` with `scheduled_publish_unix_ns`: the nominal publication target, not a hard deadline.\n- Kept `published_at` as the actual publication handoff. We can measure the delay directly and apply common thresholds in analysis, without hidden per-client tolerances.\n- `missed_deadline` means the client actually abandoned the duty. It now requires `deadline_unix_ns` identifying the cutoff that caused abandonment.\n\nMigration guide: https://github.com/ethDreamer/pq-measurement-spec/blob/main/SCHEMA_0_4.md\nPublished commit: `3b9eb6b`\n\n**Lighthouse and Xatu updates are in progress.** Xatu will accept both 0.3 and 0.4 during rollout; deploy receiver support before enabling 0.4 emitters. Gossip bandwidth metrics are unchanged.",
+      "createdAt": "2026-12-02T14:16:12.751000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Client teams: please update to `eth.telemetry/0.4` using the migration guide above.",
+      "createdAt": "2026-12-02T14:16:34.024000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "for the metrics `pq.operation_admitted` and `pq.operation_completed` with the `committee` workload:  in silver we call leanVM in batches as attestations arrive - adding batches of new signatures to the proof. So we are going to emit these events for each batch of signatures sent to leanVM. Is that going to mess up the stats?",
+      "createdAt": "2026-12-02T14:38:52.596000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "(this approach: https://discordapp.com/channels/595666850260713488/1569690373633216644/1572665095849254942)",
+      "createdAt": "2026-12-02T14:42:03.749000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "xatu is rolled out to 0.4",
+      "createdAt": "2026-12-02T16:57:52.812000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "can we get a status report from the clients that are working on this feature please ?",
+      "createdAt": "2026-12-02T16:58:32.247000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@1257246783503994940> Reviewed Silver’s new 0.4 build (`01f55d9`). Found a few measurement gaps worth fixing: `cl` is still unsupported, proposal/unsuccessful committee duties lack completion events, and `committees_per_slot` reports the maximum rather than the actual count. There’s also a small rejection-counter attribution fix.\n\nSource links and suggested fixes: https://gist.github.com/ethDreamer/40aff1b52a2631f67e6f2683cc7f95f7\n\nThis is a source review, not a live conformance test. Your per-call measurements for incremental committee proving are useful—keep them linked to the duty and previous proof.",
+      "createdAt": "2026-12-02T17:08:03.171000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Thanks - I don't intend adding the `cl` metrics because its a bit of a pita for us - it looked like pq and bandwidth are the more important? or these internal progress metrics are also relevant to pq?",
+      "createdAt": "2026-12-02T17:15:17.267000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "`bandwidth` isn't required as we only need it on a small subset of nodes but `cl` is required for all nodes so we can get accurate latency measurements. we're requiring both `cl` and `pq` profiles",
+      "createdAt": "2026-12-02T17:17:17.072000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "internal latencies in clients? or is there a way of correlating send and receive of individual messages across clients? I can try and ads these `cl` ones",
+      "createdAt": "2026-12-02T17:30:17.933000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes the `cl` metrics add broadcast times among other things with substantially reduces uncertainty in our propagation / latency measurements and will really help compare against the proposed networking changes",
+      "createdAt": "2026-12-02T17:31:33.847000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "my token budget 💸",
+      "createdAt": "2026-12-02T17:47:39.497000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "my token budget 💸",
+      "createdAt": "2026-12-02T18:32:02.059000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Hey all, I've made some updates to the PQ Consensus Signatures draft EIP. I would like to make a pull request for this soonish. Feedback would be appreciated. https://github.com/jtraglia/EIPs/blob/pq-consensus-signatures/EIPS/eip-draft_pq_consensus_signatures.md",
+      "createdAt": "2026-12-02T19:55:49.783000+00:00",
       "attachments": []
     }
   ]

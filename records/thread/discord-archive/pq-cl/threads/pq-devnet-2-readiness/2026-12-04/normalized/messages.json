@@ -1,0 +1,330 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/pq-devnet-2 readiness",
+  "date": "2026-12-04",
+  "messageCount": 40,
+  "sourceHash": "44bd5270459530a834432ce444c2fa49c0b0dc6fd34f83d46713f19190e4fa87",
+  "searchText": "done ok, so please clarify, are we using waggle on devnet2? because im getting conflicting messages Doesnt say in https://notes.ethereum.org/@ethpandaops/pq-devnet-2 so I assume no i was assuming *not* since it doesnt say like, baseline first - in line with what was talked about on the pq call should be resolved now I haven’t seen any clear message from the networking team that they want us to try it. So at this point 🤷‍♂️ we could do 3 hours of just gossipsub then launch devnet 2.1 with waggle and launch 2.2 with announce and pull ok all good <@412614104222531604> any feedback of pq-devnet-2 branch? is it working fine I’m ooo today, kurtosis is setup such that you could test 1000 keys easily with the new key type. I know <@199561711278227457> is keen on getting his hands dirty <@785811170387951616> are you sure it works? **Why nimbus fails in test 2:** in PQ mode, ethereum-package@pq gives nimbus the leanxmss keystores (`pq-keys/nimbus-keys`). Nimbus's `pq-devnet-2` branch doesn't read those. It loads BLS keystores and derives its XMSS/VRF keys from them using ERC-8517 and `--pq-seed-mnemonic-file`. So it skips all 64 key directories with `Incorrect keystore directory name … Length should be at least 98 characters`, and its metrics show `validators 0`. what do i need to change? yeah if i point it at the BLS keys it works can you add a mode for it to accept leanxmss keystores directly? like the other clients Teku should be ok but I’ll test tomorrow `pq-devnet-2` branch? if so i can give it a run Yep - would be good Well look at which other branches we can make too, idk what <@720075860807254059> has planned for network spent some time trying to break pq-devnet-2 (silver + prysm) in kurtosis. the base network seems fine. I tried restarting nodes, freezing nodes for a few min, late-joining nodes and mixed bn/vc pairings. found these: - prysm: once it's >~1 epoch behind (restart, outage, new node) it range syncs a batch or two then gets stuck forever, restart makes it worse. same restart on a non-pq network recovers in ~10s https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4 - silver: a new silver node can't sync from another silver, even with no blobs. the synced node answers DataColumnSidecarsByRange for blob-less slots with ResourceUnavailable and the new node stalls https://ampcode.com/artifacts/silver-new-node-stalls-on-column-ranges-95258bbe-f3b9-40dc-a540-4400fa19822a - silver vc on a prysm bn misses 100% of proposals with \"contents misframed\", prysm vc on silver bn is fine https://ampcode.com/artifacts/silver-vc-can-t-propose-via-prysm-bn-8cf8df30-35b8-4397-a33a-fe83d7ba5d1a medium: - silver: a syncing node gets rate limited once by a peer and never asks it for columns again, stuck at the first blob block - prysm: a late joining node on a chain with blobs loops on \"Failed to fetch data column sidecars\" at the first blob block low: - prysm: bn still tries to build blocks for its vc while syncing on a stale head (geth rejects with Too deep reorg) - silver: /eth/v1/node/health returns 206 while /node/syncing says is_syncing=false before the first block, prysm vc waits forever on it can you test with lighthouse? we've got a branch yessir ill add teku + lh to the next run For Silver we added telemetry 0.5 to devnet-1 yesterday and rebased devnet-2 onto it today, should work now Afk for a while looking into it Lh and teku both work, trying to break them now lodestar works with teku and lh on devnet-2 > prysm: once it's >~1 epoch behind (restart, outage, new node) it range syncs a batch or two then gets stuck forever, restart makes it worse. same restart on a non-pq network recovers in ~10s https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4 <@199561711278227457> trying to reproduce this. By any chance can you share BN/VC logs? Yup I’ll get you logs and everything i deleted the enclave already, lemme recreate and send you the logs! New bugs once i added teku and lighthouse: 1. **Teku VC never gets its execution payload on chain.** The block lands but the payload doesn't. On its own BN, the teku BN rejects `POST /eth/v1/beacon/execution_payload_envelopes` with `IllegalStateException: Schema determined for parsing request body is not listed in requestBodyTypes`. That happened 44 of 44 times on `pq4-chaos`, and it also fails on prysm and silver BNs. It only shows up with a separate teku VC; the earlier passing run used combined BN+VC. 2. **Teku BN can't produce blocks for any other VC.** Lighthouse, prysm and silver VCs all get `400 Wrong child schema at index 0. Expected: BeaconBlockPq, was BeaconBlockPq`, so 0 of 9 proposals landed. 3. **Silver builds on the wrong parent in a bigger network, and its blocks get orphaned.** On the 16-node network, 16 of 25 silver proposals were orphaned. Silver had seen the parent's payload (`newPayload → Valid`) and still built on the parent without it, while every other client built on the parent with its payload. It didn't happen on the 8-node network. <@199561711278227457> can u have your agent run tests and merge? I had my agent ensure it was written just like sam's previous PR https://github.com/ethpandaops/xatu/pull/1068 this is sams previous if you wanna compare https://github.com/ethpandaops/xatu/pull/1037 the trigger is a restart after finality, not a pause. pause keeps the in-memory head so it recovers for me too. repro: official pq-devnet-2.yaml, wait to ~slot 265 (finalized epoch 6), then `docker restart` the prysm BN. 1. prysm comes back with head at the justified checkpoint (slot 224, 41 behind), skips initial sync (kurtosis sets --min-sync-peers=0), and geth refuses its forkchoice update: \"reorg depth 41 exceeds limit 32\". stuck optimistic at 224 for ~6 min. 2. then \"Fallen behind peers; reverting to initial sync\", syncs to 255, and asks silver BeaconBlocksByRange start=256 count=64 every 30s. silver only returns 12/64 blocks each time and prysm never gets past 255. logs (prysm bn, vc, geth, silver side, timeline + the pause control): https://ampcode.com/artifacts/prysm-restart-stall-logs-5feca419-62a5-4a05-8cf4-e46fb587e33f report: https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4 left comments and approved it! so once they're addressed it should be good to go <@199561711278227457> Review fixes are pushed to #1068, with the protobuf tooling split into #1074. Full Go lint, workspace Clippy and tests pass locally. Could you re-approve the workflows on both? https://github.com/ethpandaops/xatu/pull/1068 https://github.com/ethpandaops/xatu/pull/1074 Table-owner sign-off on the digest change is still pending. <@199561711278227457> pariiiiiiiiii done",
+  "excerpts": [
+    {
+      "author": "nc1234",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "done",
+      "createdAt": "2026-12-04T01:44:13.231000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ok, so please clarify, are we using waggle on devnet2?",
+      "createdAt": "2026-12-04T03:28:06.897000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "because im getting conflicting messages",
+      "createdAt": "2026-12-04T03:28:23.312000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nc1234",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Doesnt say in https://notes.ethereum.org/@ethpandaops/pq-devnet-2 so I assume no",
+      "createdAt": "2026-12-04T04:03:43.079000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i was assuming *not* since it doesnt say",
+      "createdAt": "2026-12-04T04:03:59.521000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "like, baseline first - in line with what was talked about on the pq call",
+      "createdAt": "2026-12-04T04:04:03.718000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "should be resolved now",
+      "createdAt": "2026-12-04T06:28:02.584000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I haven’t seen any clear message from the networking team that they want us to try it. So at this point 🤷‍♂️",
+      "createdAt": "2026-12-04T06:57:14.552000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we could do 3 hours of just gossipsub then launch devnet 2.1 with waggle and launch 2.2 with announce and pull",
+      "createdAt": "2026-12-04T06:58:06.820000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ok all good",
+      "createdAt": "2026-12-04T07:15:48.278000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@412614104222531604> any feedback of pq-devnet-2 branch? is it working fine",
+      "createdAt": "2026-12-04T08:08:49.665000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I’m ooo today, kurtosis is setup such that you could test 1000 keys easily with the new key type. I know <@199561711278227457> is keen on getting his hands dirty",
+      "createdAt": "2026-12-04T08:54:14.733000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@785811170387951616> are you sure it works?\n\n**Why nimbus fails in test 2:** in PQ mode, ethereum-package@pq gives nimbus the leanxmss keystores (`pq-keys/nimbus-keys`). Nimbus's `pq-devnet-2` branch doesn't read those. It loads BLS keystores and derives its XMSS/VRF keys from them using ERC-8517 and `--pq-seed-mnemonic-file`. So it skips all 64 key directories with `Incorrect keystore directory name … Length should be at least 98 characters`, and its metrics show `validators 0`.",
+      "createdAt": "2026-12-04T10:36:55.236000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "what do i need to change?",
+      "createdAt": "2026-12-04T10:37:00.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah if i point it at the BLS keys it works",
+      "createdAt": "2026-12-04T10:45:57.888000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "can you add a mode for it to accept leanxmss keystores directly? like the other clients",
+      "createdAt": "2026-12-04T10:46:14.163000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Teku should be ok but I’ll test tomorrow",
+      "createdAt": "2026-12-04T10:55:25.248000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "`pq-devnet-2` branch? if so i can give it a run",
+      "createdAt": "2026-12-04T10:56:40.202000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yep - would be good",
+      "createdAt": "2026-12-04T10:56:54.771000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Well look at which other branches we can make too, idk what <@720075860807254059> has planned for network",
+      "createdAt": "2026-12-04T11:01:08.805000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "spent some time trying to break pq-devnet-2 (silver + prysm) in kurtosis. the base network seems fine. I tried restarting nodes, freezing nodes for a few min, late-joining nodes and mixed bn/vc pairings. found these:\n\n\n- prysm: once it's >~1 epoch behind (restart, outage, new node) it range syncs a batch or two then gets stuck forever, restart makes it worse. same restart on a non-pq network recovers in ~10s https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4\n- silver: a new silver node can't sync from another silver, even with no blobs. the synced node answers DataColumnSidecarsByRange for blob-less slots with ResourceUnavailable and the new node stalls https://ampcode.com/artifacts/silver-new-node-stalls-on-column-ranges-95258bbe-f3b9-40dc-a540-4400fa19822a\n- silver vc on a prysm bn misses 100% of proposals with \"contents misframed\", prysm vc on silver bn is fine https://ampcode.com/artifacts/silver-vc-can-t-propose-via-prysm-bn-8cf8df30-35b8-4397-a33a-fe83d7ba5d1a\n\nmedium:\n- silver: a syncing node gets rate limited once by a peer and never asks it for columns again, stuck at the first blob block\n- prysm: a late joining node on a chain with blobs loops on \"Failed to fetch data column sidecars\" at the first blob block\n\nlow:\n- prysm: bn still tries to build blocks for its vc while syncing on a stale head (geth rejects with Too deep reorg)\n- silver: /eth/v1/node/health returns 206 while /node/syncing says is_syncing=false before the first block, prysm vc waits forever on it",
+      "createdAt": "2026-12-04T12:00:26.810000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "can you test with lighthouse?",
+      "createdAt": "2026-12-04T12:01:24.351000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we've got a branch",
+      "createdAt": "2026-12-04T12:01:31.493000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yessir",
+      "createdAt": "2026-12-04T12:03:09.511000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ill add teku + lh to the next run",
+      "createdAt": "2026-12-04T12:03:14.509000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "alexey_91090",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "For Silver we added telemetry 0.5 to devnet-1 yesterday and rebased devnet-2 onto it today, should work now",
+      "createdAt": "2026-12-04T12:12:54.584000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Afk for a while looking into it",
+      "createdAt": "2026-12-04T12:26:06.728000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Lh and teku both work, trying to break them now",
+      "createdAt": "2026-12-04T12:37:05.774000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "lodestar works with teku and lh on devnet-2",
+      "createdAt": "2026-12-04T13:48:03.088000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> prysm: once it's >~1 epoch behind (restart, outage, new node) it range syncs a batch or two then gets stuck forever, restart makes it worse. same restart on a non-pq network recovers in ~10s https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4\n<@199561711278227457> trying to reproduce this.\n\nBy any chance can you share BN/VC logs?",
+      "createdAt": "2026-12-04T14:02:58.570000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yup I’ll get you logs and everything",
+      "createdAt": "2026-12-04T15:09:31.409000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i deleted the enclave already, lemme recreate and send you the logs!",
+      "createdAt": "2026-12-04T16:21:38.945000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "New bugs once i added teku and lighthouse:\n1. **Teku VC never gets its execution payload on chain.** The block lands but the payload doesn't. On its own BN, the teku BN rejects `POST /eth/v1/beacon/execution_payload_envelopes` with `IllegalStateException: Schema determined for parsing request body is not listed in requestBodyTypes`. That happened 44 of 44 times on `pq4-chaos`, and it also fails on prysm and silver BNs. It only shows up with a separate teku VC; the earlier passing run used combined BN+VC.\n2. **Teku BN can't produce blocks for any other VC.** Lighthouse, prysm and silver VCs all get `400 Wrong child schema at index 0. Expected: BeaconBlockPq, was BeaconBlockPq`, so 0 of 9 proposals landed.\n3. **Silver builds on the wrong parent in a bigger network, and its blocks get orphaned.** On the 16-node network, 16 of 25 silver proposals were orphaned. Silver had seen the parent's payload (`newPayload → Valid`) and still built on the parent without it, while every other client built on the parent with its payload. It didn't happen on the 8-node network.",
+      "createdAt": "2026-12-04T16:22:34.927000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@199561711278227457>  can u have your agent run tests and merge? I had my agent ensure it was written just like sam's previous PR\nhttps://github.com/ethpandaops/xatu/pull/1068",
+      "createdAt": "2026-12-04T17:09:00.031000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this is sams previous if you wanna compare\nhttps://github.com/ethpandaops/xatu/pull/1037",
+      "createdAt": "2026-12-04T17:09:32.961000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "the trigger is a restart after finality, not a pause. pause keeps the in-memory head so it recovers for me too.\n\nrepro: official pq-devnet-2.yaml, wait to ~slot 265 (finalized epoch 6), then `docker restart` the prysm BN.\n1. prysm comes back with head at the justified checkpoint (slot 224, 41 behind), skips initial sync (kurtosis sets --min-sync-peers=0), and geth refuses its forkchoice update: \"reorg depth 41 exceeds limit 32\". stuck optimistic at 224 for ~6 min.\n2. then \"Fallen behind peers; reverting to initial sync\", syncs to 255, and asks silver BeaconBlocksByRange start=256 count=64 every 30s. silver only returns 12/64 blocks each time and prysm never gets past 255.\n\nlogs (prysm bn, vc, geth, silver side, timeline + the pause control): https://ampcode.com/artifacts/prysm-restart-stall-logs-5feca419-62a5-4a05-8cf4-e46fb587e33f\nreport: https://ampcode.com/artifacts/prysm-stuck-after-falling-behind-513e224d-5e0a-4ede-8476-8be9906277e4",
+      "createdAt": "2026-12-04T17:23:48.199000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "left comments and approved it! so once they're addressed it should be good to go",
+      "createdAt": "2026-12-04T17:35:34.737000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@199561711278227457> Review fixes are pushed to #1068, with the protobuf tooling split into #1074. Full Go lint, workspace Clippy and tests pass locally. Could you re-approve the workflows on both?\nhttps://github.com/ethpandaops/xatu/pull/1068\nhttps://github.com/ethpandaops/xatu/pull/1074\n\nTable-owner sign-off on the digest change is still pending.",
+      "createdAt": "2026-12-04T17:51:00.886000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@199561711278227457> pariiiiiiiiii",
+      "createdAt": "2026-12-04T18:06:41.805000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "done",
+      "createdAt": "2026-12-04T19:05:33.256000+00:00",
+      "attachments": []
+    }
+  ]
+}
