@@ -1,0 +1,450 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl",
+  "date": "2026-12-08",
+  "messageCount": 52,
+  "sourceHash": "026a24d958404c9d377b1927772e5bb50aa6cbca7f01c48c7537819d3fc0b313",
+  "searchText": "ethlambda is all set for all three networks Making a thread for PQ-CL breakout topics. Looks like the only use of VRF tree in the current design is the proposer's randao reveal and I dont think we need that big of a tree just for that. In the BLS world, the reveal signs the epoch, so if a validator proposes twice in one epoch the second reveal is the same signature and adds nothing new. In the current pq spec the second block does contribute, because it opens a different leaf. If we were to match BLS behaviour we would only need one leaf per epoch instead of per slot, so 32x fewer leaves, or 5 less tree depth. This would speed up tree build, and minor reduction in the reveal size. However I think this would break DC, because AC votes require per-slot VRF tree for the lottery. Correct me if I am wrong <@425572898787426305> Yes the idea with DC was to use a VRF for the committee election, so you'd need it per slot both `pq-devnet-2-waggle` and `pq-devnet-2-wap` branches are cooked, and ready to serve Much like we did in Mumbai and like what the EL is doing now with different scopes for Frames, I think that it's worth considering solutions for different scenarios, including the fastest possible path to pq on the CL. Over the weekend, a few people have been discussing what this could look like, and more or less coalesced on a rough shape, much of which is just a consequence of these constraints: - no LeanVM, so no aggregation. Clearly the fastest possible path to pq cannot involve LeanVM, as it would be irresponsible to ship it on ultra accelerated timelines - therefore, at most ~500-1000 attestations per slot, say 16k-32k validators in total. - therefore, need to aggressively cap the *active attester set* somehow The main questions are then around who to do this capping exactly. The rough shape we thought could make sense is: - Only the top N validators (N = 16k, or 32k) by stake attest - Since this is meant to be a temporary state before shipping LeanVM and aggregation with it, we do not want validators beyond the top N to leave. We would keep paying them some portion of rewards even as they are unable to participate in attestation duties (or rather, we are unable to let them). - We only cap attestations, not proposals. Validators beyond the top N can still propose blocks (another reason to keep them around) - We allow entry into the top N state by depositing or top-up. To ensure that this is *always* possible, we'd increase maxeb to 4096 (or higher), so that a max size validator *always* belongs in the top N. With 16k this would be true until 64M ETH staked. With 32k we wouldn't even need to raise maxeb in principle, though we still might want to - We only let in new validators that clear the top N bar, so that you can't just deposit and get some portion of attestation rewards for free after the fork. done. you done all the telemetry stuff also? Yes 0.6 last i remember on all 3 branches https://dora.pq-devnet-2.ethpandaops.io devnet 2 is on, we are still ironing out some issues, and we can probably start our analysis from epoch 10 Silver/Prysm interop on Waggle still only works in one direction, on both `-waggle` and `-wap`. Prysm's aggregates reach Silver, but Silver's never reach Prysm. The chain still finalizes in a small test with one Silver node and one Prysm node. - **Prysm → Silver works.** On `-waggle`, Silver decoded 117 aggregate groups from Prysm and accepted 356 aggregates. On `-wap` it decoded 113 and accepted 342. - **Silver → Prysm is broken.** On `-waggle`, all 70 of Silver's aggregates went out to 0 peers. On `-wap` it was 67 of 67. Prysm verified none of them. - **Likely cause, not confirmed.** Prysm never opens its own Waggle stream to Silver; it only replies on the stream Silver opened. After `6ee7675`, Silver writes only on streams the peer opened, so it has nowhere to send. Prysm writes on Silver's stream and gets through. Either Prysm needs to open a stream per peer, or Silver needs to also write on its own stream. That's a call for whoever owns the Waggle spec. The fix is in both images that ran: Silver at `6ee7675` on `-waggle` and `0a5bd91` on `-wap`, Prysm at `b51d0d9` and `8671d90`. Both test networks are still running on the workstation. cc <@531934490826768418> and <@&1573329688464720065> i guess? so my understanding (now) is that with Waggle if you want to SUBSCRIBE to a topic at a remote peer then you open a stream to that peer for that topic - that's your subscription - and the remote peer publishes to you on that stream (as above: https://discordapp.com/channels/595666850260713488/1569690373633216644/1579621767805280357) PQ devnet 2 does not have an automatic image deployer, this is to reduce the noise from new images being rolled out. Ideally we want to have the 3 devnets to have a very similar state, so we can do a great apples to apples comparison how long are we waiting for each geometry run? I believe it’s 8 epochs. that’s way too fast :/ We should have done something like 20epochs I think it’s fine. It’s about an hour per geometry. do we rotate through them and stay at 16 or we cycle back to 1 then? or once we hit 16 we stick with 16? ah they rotate all g shutting down pq-devnet-1 as its no longer relevant. New bug reports: overview + one page per client with your bugs, repro steps and logs: https://ampcode.com/artifacts/pq-devnet-2-findings-7f21d2c6-7f17-4193-b4ac-658aaa71fffc I mostly tried to stress test p2p delays and cache related issues. shared: - XMSS leaf reuse: after a datadir wipe + fee recipient change, prysm and teku VCs start on an empty leaf record with no gate and sign a different proposer preference at an already used leaf. others: - silver: stuck 8.5-12.5 min on a dead branch after a partition heal, misses all 11 proposals at 200ms one-way p2p delay (~400ms RTT) - lodestar: packs orphaned-branch attestations after a heal, next 11 proposals invalid - grandine: stalled 5-18+ min after each of 3 restarts (blobs, no finality) - ethlambda: stale duties after a reorg until the next epoch - nimbus: failed VRF state download never retried, misses every proposal - lighthouse: BN restart drops aggregation duties for ~3 slots report refers to kurtosis (?) configurations (e.g. \"Run the 8-client network from the logs bundle (pq8-config.yaml).\") - are these available somewhere? should be in the logs file: https://t-03hdntysfblyrmmysqzce49r6-p31284.onamp.dev/ had to do it cc <@554799849288105986> and <@291925846556540928> First I thought this was <@543900561460822016>. I guess everyone living in boulder starting to look alike after a few years of grind. what's the preferred way to deploy new image then? ssh + upgradoor? You ping me 😂 https://klipy.com/gifs/rick-and-morty-you-pass-butter we ideally don't roll new images? unless there is some active bug, so we can do proper metrics for each geometry i think you forgot the muscles https://eipsinsight.com/calls/one-off-pqcl/008?tab=overview#notes https://forkcast.org/calls/pqcl/008/ i posted this on X and in less than an hour there's an entire NFT collection with badly generated AI variations that make no sense and a bunch of fake volume selling them for thousands https://opensea.io/collection/booelievers this was pretty odd, we just didn't have a vrf state download retry, and that was it. updated and triggered a new build this discussion is gonna be contentious.. just useless framing like, it has no purpose but to be basically engagement-bait Both? 'please drive up my engagement, i dont mind what you think...' kudos for this, nice find. the implication on that find is that maybe slahsing protection import/export needs more data too - we'd need this extra context that broke us or we'd double sign again Yes, we need to update https://eips.ethereum.org/EIPS/eip-3076. It's not really a \"slashing protection\" any more, but more a \"signing protection\". (Aka, it does not protect only against slashing) i dont really care if the name changes to be fair 🙂",
+  "excerpts": [
+    {
+      "author": "ivanlitteri",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "ethlambda is all set for all three networks",
+      "createdAt": "2026-12-08T04:32:42.998000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Making a thread for PQ-CL breakout topics.",
+      "createdAt": "2026-12-08T04:49:07.832000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nc1234",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Looks like the only use of VRF tree in the current design is the proposer's randao reveal and I dont think we need that big of a tree just for that. In the BLS world, the reveal signs the epoch, so if a validator proposes twice in one epoch the second reveal is the same signature and adds nothing new. In the current pq spec the second block does contribute, because it opens a different leaf.\n\nIf we were to match BLS behaviour we would only need one leaf per epoch instead of per slot, so 32x fewer leaves, or 5 less tree depth. This would speed up tree build, and minor reduction in the reveal size. \n\nHowever I think this would break DC, because AC votes require per-slot VRF tree for the lottery. Correct me if I am wrong <@425572898787426305>",
+      "createdAt": "2026-12-08T05:48:42.396000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes the idea with DC was to use a VRF for the committee election, so you'd need it per slot",
+      "createdAt": "2026-12-08T05:51:49.272000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "hangleang",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "both `pq-devnet-2-waggle` and `pq-devnet-2-wap` branches are cooked, and ready to serve",
+      "createdAt": "2026-12-08T06:03:13.593000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Much like we did in Mumbai and like what the EL is doing now with different scopes for Frames, I think that it's worth considering solutions for different scenarios, including the fastest possible path to pq on the CL. Over the weekend, a few people have been discussing what this could look like, and more or less coalesced on a rough shape, much of which is just a consequence of these constraints:\n- no LeanVM, so no aggregation. Clearly the fastest possible path to pq cannot involve LeanVM, as it would be irresponsible to ship it on ultra accelerated timelines\n- therefore, at most ~500-1000 attestations per slot, say 16k-32k validators in total.  \n- therefore, need to aggressively cap the *active attester set* somehow \n\nThe main questions are then around who to do this capping exactly. The rough shape we thought could make sense is:\n- Only the top N validators (N = 16k, or 32k) by stake attest\n- Since this is meant to be a temporary state before shipping LeanVM and aggregation with it, we do not want validators beyond the top N to leave. We would keep paying them some portion of rewards even as they are unable to participate in attestation duties (or rather, we are unable to let them).\n- We only cap attestations, not proposals. Validators beyond the top N can still propose blocks (another reason to keep them around)\n- We allow entry into the top N state by depositing or top-up. To ensure that this is *always* possible, we'd increase maxeb to 4096 (or higher), so that a max size validator *always* belongs in the top N. With 16k this would be true until 64M ETH staked. With 32k we wouldn't even need to raise maxeb in principle, though we still might want to\n- We only let in new validators that clear the top N bar, so that you can't just deposit and get some portion of attestation rewards for free after the fork.",
+      "createdAt": "2026-12-08T08:11:23.836000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "done.",
+      "createdAt": "2026-12-08T09:23:47.066000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "you done all the telemetry stuff also?",
+      "createdAt": "2026-12-08T10:36:21.290000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes",
+      "createdAt": "2026-12-08T10:37:30.023000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "0.6 last i remember",
+      "createdAt": "2026-12-08T10:37:38.820000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "on all 3 branches",
+      "createdAt": "2026-12-08T10:39:51.678000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://dora.pq-devnet-2.ethpandaops.io\n\ndevnet 2 is on, we are still ironing out some issues, and we can probably start our analysis from epoch 10",
+      "createdAt": "2026-12-08T11:16:56.466000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Silver/Prysm interop on Waggle still only works in one direction, on both `-waggle` and `-wap`. Prysm's aggregates reach Silver, but Silver's never reach Prysm. The chain still finalizes in a small test with one Silver node and one Prysm node.\n\n- **Prysm → Silver works.** On `-waggle`, Silver decoded 117 aggregate groups from Prysm and accepted 356 aggregates. On `-wap` it decoded 113 and accepted 342.\n- **Silver → Prysm is broken.** On `-waggle`, all 70 of Silver's aggregates went out to 0 peers. On `-wap` it was 67 of 67. Prysm verified none of them.\n- **Likely cause, not confirmed.** Prysm never opens its own Waggle stream to Silver; it only replies on the stream Silver opened. After `6ee7675`, Silver writes only on streams the peer opened, so it has nowhere to send. Prysm writes on Silver's stream and gets through. Either Prysm needs to open a stream per peer, or Silver needs to also write on its own stream. That's a call for whoever owns the Waggle spec.\n\nThe fix is in both images that ran: Silver at `6ee7675` on `-waggle` and `0a5bd91` on `-wap`, Prysm at `b51d0d9` and `8671d90`. Both test networks are still running on the workstation.",
+      "createdAt": "2026-12-08T11:25:31.811000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "cc <@531934490826768418> and <@&1573329688464720065> i guess?",
+      "createdAt": "2026-12-08T11:25:52.629000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "so my understanding (now) is that with Waggle if you want to SUBSCRIBE to a topic at a remote peer then you open a stream to that peer for that topic - that's your subscription - and the remote peer publishes to you on that stream (as above: https://discordapp.com/channels/595666850260713488/1569690373633216644/1579621767805280357)",
+      "createdAt": "2026-12-08T11:30:23.885000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "PQ devnet 2 does not have an automatic image deployer, this is to reduce the noise from new images being rolled out. Ideally we want to have the 3 devnets to have a very similar state, so we can do a great apples to apples comparison",
+      "createdAt": "2026-12-08T11:56:35.297000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "how long are we waiting for each geometry run?",
+      "createdAt": "2026-12-08T12:08:29.777000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I believe it’s 8 epochs.",
+      "createdAt": "2026-12-08T12:36:53.694000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "that’s way too fast :/",
+      "createdAt": "2026-12-08T12:37:32.165000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We should have done something like 20epochs",
+      "createdAt": "2026-12-08T12:37:39.906000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think it’s fine. It’s about an hour per geometry.",
+      "createdAt": "2026-12-08T12:38:22.750000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "do we rotate through them and stay at 16 or we cycle back to 1 then?",
+      "createdAt": "2026-12-08T12:57:19.769000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "or once we hit 16 we stick with 16?",
+      "createdAt": "2026-12-08T12:58:12.514000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "ah they rotate all g",
+      "createdAt": "2026-12-08T13:03:24.488000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "shutting down pq-devnet-1 as its no longer relevant.",
+      "createdAt": "2026-12-08T13:14:13.660000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "",
+      "createdAt": "2026-12-08T14:18:15.379000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "Screenshot_2026-12-08_at_15.18.07.png",
+          "content": "d9ac4898148507218ec85200bf33708b487adc30aaf52f049f1f81793e9a952d"
+        }
+      ]
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "New bug reports: \noverview + one page per client with your bugs, repro steps and logs: https://ampcode.com/artifacts/pq-devnet-2-findings-7f21d2c6-7f17-4193-b4ac-658aaa71fffc\n\nI mostly tried to stress test p2p delays and cache related issues. \n\nshared:\n- XMSS leaf reuse: after a datadir wipe + fee recipient change, prysm and teku VCs start on an empty leaf record with no gate and sign a different proposer preference at an already used leaf. \n\nothers:\n- silver: stuck 8.5-12.5 min on a dead branch after a partition heal, misses all 11 proposals at 200ms one-way p2p delay (~400ms RTT)\n- lodestar: packs orphaned-branch attestations after a heal, next 11 proposals invalid\n- grandine: stalled 5-18+ min after each of 3 restarts (blobs, no finality)\n- ethlambda: stale duties after a reorg until the next epoch\n- nimbus: failed VRF state download never retried, misses every proposal\n- lighthouse: BN restart drops aggregation duties for ~3 slots",
+      "createdAt": "2026-12-08T14:24:32.022000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "report refers to kurtosis (?) configurations (e.g. \"Run the 8-client network from the logs bundle (pq8-config.yaml).\") - are these available somewhere?",
+      "createdAt": "2026-12-08T14:49:44.741000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "should be in the logs file: https://t-03hdntysfblyrmmysqzce49r6-p31284.onamp.dev/",
+      "createdAt": "2026-12-08T15:03:42.217000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "had to do it",
+      "createdAt": "2026-12-08T15:21:13.083000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "Ethereum_Wizard_on_the_Conference_Stage.png",
+          "content": "ac89c69173abf3707e512f5a32904885beea2b24b63022c9ba5c362e0c1d0830"
+        }
+      ]
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "cc <@554799849288105986> and <@291925846556540928>",
+      "createdAt": "2026-12-08T15:21:22.391000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "First I thought this was <@543900561460822016>. I guess everyone living in boulder starting to look alike after a few years of grind.",
+      "createdAt": "2026-12-08T16:07:27.411000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nc1234",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "what's the preferred way to deploy new image then? ssh + upgradoor?",
+      "createdAt": "2026-12-08T16:10:10.383000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "You ping me 😂",
+      "createdAt": "2026-12-08T16:18:39.671000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://klipy.com/gifs/rick-and-morty-you-pass-butter",
+      "createdAt": "2026-12-08T16:18:47.700000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we ideally don't roll new images?",
+      "createdAt": "2026-12-08T16:19:01.143000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "unless there is some active bug, so we can do proper metrics for each geometry",
+      "createdAt": "2026-12-08T16:19:16.652000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lightclient",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i think you forgot the muscles",
+      "createdAt": "2026-12-08T17:05:35.453000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "959ac59fce42f6af5e05ab2909df2d83bc032e84633f10c638a6f7a64a51ea60"
+        }
+      ]
+    },
+    {
+      "author": "dhanush0512",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://eipsinsight.com/calls/one-off-pqcl/008?tab=overview#notes",
+      "createdAt": "2026-12-08T17:14:43.947000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "wolovim",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://forkcast.org/calls/pqcl/008/",
+      "createdAt": "2026-12-08T17:24:41.462000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i posted this on X and in less than an hour there's an entire NFT collection with badly generated AI variations that make no sense and a bunch of fake volume selling them for thousands\nhttps://opensea.io/collection/booelievers",
+      "createdAt": "2026-12-08T17:26:20.661000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "this was pretty odd, we just didn't have a vrf state download retry, and that was it.",
+      "createdAt": "2026-12-08T18:16:20.192000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "updated and triggered a new build",
+      "createdAt": "2026-12-08T18:19:31.954000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "this discussion is gonna be contentious..",
+      "createdAt": "2026-12-08T18:45:45.355000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "47117ed1e87c04676949da8191b491a22c393d2973e4ad55ba47b1c8fb7930d0"
+        }
+      ]
+    },
+    {
+      "author": "tersec",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "just useless framing",
+      "createdAt": "2026-12-08T18:46:48.966000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "tersec",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "like, it has no purpose but to be basically engagement-bait",
+      "createdAt": "2026-12-08T18:47:24.105000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Both?",
+      "createdAt": "2026-12-08T19:25:59.504000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "'please drive up my engagement, i dont mind what you think...'",
+      "createdAt": "2026-12-08T19:48:25.622000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "kudos for this, nice find.",
+      "createdAt": "2026-12-08T19:56:22.122000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "the implication on that find is that maybe slahsing protection import/export needs more data too - we'd need this extra context that broke us or we'd double sign again",
+      "createdAt": "2026-12-08T20:54:44.129000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes, we need to update https://eips.ethereum.org/EIPS/eip-3076.\n\nIt's not really a \"slashing protection\" any more, but more a \"signing protection\".\n(Aka, it does not protect only against slashing)",
+      "createdAt": "2026-12-08T21:40:52.698000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".paulharris",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i dont really care if the name changes to be fair 🙂",
+      "createdAt": "2026-12-08T21:43:32.597000+00:00",
+      "attachments": []
+    }
+  ]
+}

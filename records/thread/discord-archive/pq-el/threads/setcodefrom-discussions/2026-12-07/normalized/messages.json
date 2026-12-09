@@ -1,0 +1,538 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-el/_threads/setcodefrom discussions",
+  "date": "2026-12-07",
+  "messageCount": 66,
+  "sourceHash": "0f78b8f54568cf9aaa66bb52b7657765712dca6c7bc2f23750cdd3e6953cac4a",
+  "searchText": "SETCODEFROM breaks some invariants, mostly because deployed code can then change (which it cannot since eip-6780). There was an issue with mass-invalidation in the frames mempool that was fixed. The fix was restricting setcodefrom and not allow it inside delegate calls. Also, in the frames mempool, clients must scan contract bytecode and not allow calls into upgradable contracts (those that contain SETCODEFROM) inside VERIFY frames. This mostly fixes all immediate issues I had with SETCODEFROM, and I even think it could be integrated nicely into frame's default code, but the complexity from code being able to change remains. Today, only accounts with delegation indicators (eip-7702) have code changes, and those are identifiable by looking at the code. This would change if we did setcodefrom. I'm personally for either (4) \"Set key only\", which is the minimal and fastest option on the table + one can still do setcodefrom or delegations using the pq later, or (1) SETCODEFROM as-is + integrating it into frames for the migration path, accepting the increased complexity (sync, bal, code scans, etc). > clients must scan contract bytecode and not allow calls into upgradable contracts (those that contain SETCODEFROM) inside VERIFY frames. Id push back on this since also don't allow GASPRICE, BLOCKHASH, COINBASE, CREATE etc so is just one more on the list/ i.e. VERIFY frames already have a list of Banned Opcodes > SETCODEFROM breaks some invariants, mostly because deployed code can then change Code change invariants already break for length and hash from 7702 (changing alters hash, on/off changes length) and behaviour both from 7702 and upgradable proxies. So not sure what invariants you could be relying on? And different code at same addresses cross chain you can already do with EOA deploy or create3 factory (create2 new address->create via nonce) it's different. Those opcodes are banned INSIDE the execution path that verify takes. For setcodefrom it wouldn't matter if it's on the actual execution path - it would be enough to just appear anywhere in the contract. This is important because that's why setcodefrom requires scanning the code and BLOCKHASH f.e. does not. Can DELEGATECALL in to have a proxy verifier; so don't have same problem there? `SLOAD can be used only to access tx.sender storage, including when reached transitively via CALL* or DELEGATECALL` So if you are SLOADing something you can SSTORE and delegate call; behaviour changes? proxy changes through storage and with setcodefrom, you need no storage access to change behavior. tx1 change my delegate location tx2 I am verifier Doesn't tx1 potentially invalidate tx2? yeah you can only change it with another txs coming from you. no mass-invalidation SETCODEFROM can change any account, and in public mempool it is only allowed to SLOAD from sender. So per SSTORE we can only invalidate 1 transaction (1 tx per sender in public mempool). If one changes a library via SETCODEFROM this 1 change could suddenly invalidate multiple txs in public mempool Ah ok So is just that issue really? Rest are existing behaviours Not saying the scanning isn't ok though. It might be. But independently, we are allowing contracts to change code which feel rather radical and could come with unknowns down the road. That'd be my main worry. e.g. allowing contracts to turn into EOAs is nothing we have spent much time thinking about and it'd be risky to go down that path without understanding the potential blast radius. does it make sense to consider a prefix (like delegations) to mark code which may use SETCODEFROM what do you mean; a contract becoming a smart account? Wasn't that the whole point of AA? Hasn't it been thought about for years? it helps with the scanning part, yes, but not sure that's the actual problem. I think it's more the unknowns that come from changing code. i mean the vice verca, a contract turning back into an EOA - feels like a significant change, and not well understood i think the prefix also brings it closer to the familiar case of 7702 delegations which can already change and have been thought about Is a nonce check; can only go to empty code if you have a nonce (i.e. were an EOA with 1 tx) So can't turn arbitary contracts into EOAs yeah i get that technically it's just deleting code (and storage? or are we now allowing eoas with storage too) but the implications are deeper Also am not sure about it; which is why bringing it up on ACDT, was response to a concern on ACDE That you migrate and now have your ecrecover broken but only realise too late ok then let's ignore that one as it's then not needed in the discussion comparing the available options. yeah i get the rational and it makes sense but feels not worth the complexity. Well is there a plan on how to handle that with the other approaches? they could allow you to go back too. e.g. you delete your pq storage slot and the marker. But not helpful to the discussion as this feels like it's not going to happen with any of the designs i.e. is either something we need; when they would all need it (or would be blocker) or its something we don't need, when it doesn't matter as an issue either way 🙂 for the issue of using ecrecover post migration i feel the framing of \"go back to eoa temporarily\" is wrong, the solution doesn't necessarily have that shape for example the protocol could allow ecrecover if ecdsa sig is accompanied by pq sig for the same message (via a claim) Aside: Since we are talking about ecrecover Default accounts need to support EIP-1271 agree yeah, such solutions are way less radical to the protocol and existing assumptions that allowing contracts to turn into eoas (with storage) How do we check that the pq sig is paired to the ecdsa sig? This would be a route to explore if we want to enable cases after disabling ecrecover to re-enable it though 😅 For instance the ecdsa sig account has to also approve the pq sig (not sure how we would check this) yeah they could. The latest pr for the option (4), set-key, supports that i have to look at the details of how it would work. i imagine the pairing is done in some implicit way yes, you could have 2 proof frames and a function that calls hasclaim(...) on both. Would also have to double check that but it feels like there a solution. fwiw on the code scan cost for (1): with #12794 SETCODEFROM halts in regular code, so the verifier scan rule in 8141 isnt needed anymore, we can add a rule in 8141 for whether a locked account can be a proof frame verifier It's not enought to just halt when stumbling over the opcode. I tried elaborating why here i meant under your [#12794](https://github.com/ethereum/EIPs/pull/12794), not halting on the verify path, there SETCODEFROM only works in 7702 accounts, so regular contracts can never change code and only prefix identifiable accounts do, so it's more a variant of 3 than 1 and needs no scan also related to pairing, under 8151 ecrecover stops for migrated accounts but `HASCLAIM(SECP256K1_VERIFIER, addr, msg)` still holds for them, so a contract that checks only the secp claim gets around 8151 whichever option we pick, pairing would need the protocol (or `HASCLAIM`) to enforce it I agree with that we should do either (1) or (4). My feeling is that (4) works, but things like ERC-1271 already show that we are adding features to the basic wallet, something what SETCODEFROM can do from within the protocol without needing changes to the basic wallet which require a fork. (1) is much more flexible by allowing the users to deploy any code on their current EOA. I feel like we should keep pursueing (1). (1) would for instance also make it possible to do ERC-1271 where the data is shipped as calldata, not as proof frame. By writing this default account as defined in (4) I feel like we are assuming things what the user want, which is something I think we should not do: for instance if the user decides to upgrade, it now has an isValidSignature method which it previously did not have (as empty, non-delegated EOA) 🤔 The rules that VERIFY frames cannot target code which has SETCODEFROM is fine, this just means that auto-upgrading wallets (by swapping out the library wallet code) is not possible. So in order to upgrade the user has to SETCODEFROM themselves. Good point. awaring of this while the pr is not opened yet. planning to do it after the discussion has mostly converged. emm. It seems that there are no blockers for this already in current preferences. will open in a couple of hours.👨‍💻 Is an opinionated ADCE controlled wallet impl that needs forks to upgrade; which is what I thought we were trying to avoid with L1 AA vs what the L2s had in mind? > something what SETCODEFROM can do from within the protocol without needing changes to the basic wallet which require a fork. (1) is much more flexible by allowing the users to deploy any code on their current EOA. I feel like we should keep pursueing (1). I'd see (4) as a tiny subset of setcodefrom. There's nothing that setcodefrom cannot do that (4) can, and setcodefrom pays the price in impact/complexity. > By writing this default account as defined in (4) I feel like we are assuming things what the user want How writes the setcodefrom migrator contract or the final wallet code. The default account is basically as if the protocol allowed users to start right away, and it basically supports setting a key + verifying a sig. > The rules that VERIFY frames cannot target code which has SETCODEFROM is fine, this just means that auto-upgrading wallets (by swapping out the library wallet code) is not possible. This will be a scan for every called contract in the mempool. Every contract could potentially contain the bytecode. it's basically as opinionated as acde controlling the logic behind today's ecdsa verificiation. Default code replaces what ecdsa is to legacy tx types, with different crypto schemes for frames. Add a VERIFIER opcode that is start of contract and cannot be deployed if also has SETCODEFROM (or other banned opcodes_; can only call contracts thast start with VERIFIER at start in verify frame 🤷‍♂️ Then just scan on deploy This is not full precise. SETCODEFROM only if its own phisical code. So the check is local (compare some code hashes), no delegatecall mode as I thought previously. Also, you can DELEGATECALL to yourself and this still works. Also SETCODEFROM doesnt' work in VERIFY by definition, because VERIFY is static. It is about if a VERIFY frame calls into code which has SETCODEFROM but does not execute it itself. This means that if the VERIFY succeeds now, then if the code of the target changes (a different transaction calls SETCODEFROM on that account), we now have to re-execute the verify to see if it still passes or not. So the idea is that if a VERIFY frame calls into code which has SETCODEFROM we do not allow it in public mempool, because if such code changes it could mass invalidate txs (mempool DoS) For option (4) if we do this now, and we ship something like (1) in the future then how do we allow this on the basic wallet, do we inject a method on the default wallet which would allow the account itself to use (1) (in this case SETCODEFROM)? VERIFY is STATICCALL. Any SETCODEFROM fails, no matter what subcall it is in. You are thinking about this from the wrong perspective, it is about the VERIFY frame passing now, but then at a later point in time it fails. If for a transaction X the VERIFY frame calls into the sender account, which then CALLs into a helper account A (this code has SETCODEFROM opcode in it, but this is not executed in the VERIFY mode), then the public mempool will accept it if sender and payer are APPROVEd. Now once a block passes a transaction has called SETCODEFROM on helper account A, changing the code. If we now rerun transaction X it is now invalid (and all transactions which work like tx X are now also invalid) So public mempool needs to treat accounts which contain SETCODEFROM as mutable account",
+  "excerpts": [
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "",
+      "createdAt": "2026-12-07T11:44:10.143000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "SETCODEFROM breaks some invariants, mostly because deployed code can then change (which it cannot since eip-6780).\n\nThere was an issue with mass-invalidation in the frames mempool that was fixed.\nThe fix was restricting setcodefrom and not allow it inside delegate calls.\nAlso, in the frames mempool, clients must scan contract bytecode and not allow calls into upgradable contracts (those that contain SETCODEFROM) inside VERIFY frames.\n\nThis mostly fixes all immediate issues I had with SETCODEFROM, and I even think it could be integrated nicely into frame's default code, but the complexity from code being able to change remains.\nToday, only accounts with delegation indicators (eip-7702) have code changes, and those are identifiable by looking at the code. This would change if we did setcodefrom.",
+      "createdAt": "2026-12-07T11:44:11.324000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "I'm personally for either (4) \"Set key only\", which is the minimal and fastest option on the table + one can still do setcodefrom or delegations using the pq later, or (1) SETCODEFROM as-is + integrating it into frames for the migration path, accepting the increased complexity (sync, bal, code scans, etc).",
+      "createdAt": "2026-12-07T11:57:02.697000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> clients must scan contract bytecode and not allow calls into upgradable contracts (those that contain SETCODEFROM) inside VERIFY frames.\n\nId push back on this since also don't allow GASPRICE, BLOCKHASH, COINBASE, CREATE etc so is just one more on the list/ i.e. VERIFY frames already have a list of  Banned Opcodes",
+      "createdAt": "2026-12-07T12:08:11.082000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> SETCODEFROM breaks some invariants, mostly because deployed code can then change \n\nCode change invariants already break for length and hash from 7702 (changing alters hash, on/off changes length) and behaviour both from 7702 and upgradable proxies. So not sure what invariants you could be relying on?",
+      "createdAt": "2026-12-07T12:10:57.941000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "And different code at same addresses cross chain you can already do with EOA deploy or create3 factory (create2 new address->create via nonce)",
+      "createdAt": "2026-12-07T12:12:04.977000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "it's different. Those opcodes are banned INSIDE the execution path that verify takes. For setcodefrom it wouldn't matter if it's on the actual execution path - it would be enough to just appear anywhere in the contract.\nThis is important because that's why setcodefrom requires scanning the code and BLOCKHASH f.e. does not.",
+      "createdAt": "2026-12-07T12:15:57.205000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Can DELEGATECALL in to have a proxy verifier; so don't have same problem there?",
+      "createdAt": "2026-12-07T12:18:19.388000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "`SLOAD can be used only to access tx.sender storage, including when reached transitively via CALL* or DELEGATECALL`",
+      "createdAt": "2026-12-07T12:19:52.997000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "So if you are SLOADing something you can SSTORE and delegate call; behaviour changes?",
+      "createdAt": "2026-12-07T12:20:33.023000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "proxy changes through storage and with setcodefrom, you need no storage access to change behavior.",
+      "createdAt": "2026-12-07T12:20:52.397000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "tx1 change my delegate location\ntx2 I am verifier",
+      "createdAt": "2026-12-07T12:21:38.238000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Doesn't tx1 potentially invalidate tx2?",
+      "createdAt": "2026-12-07T12:21:58.937000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "yeah you can only change it with another txs coming from you. no mass-invalidation",
+      "createdAt": "2026-12-07T12:22:11.929000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "SETCODEFROM can change any account, and in public mempool it is only allowed to SLOAD from sender. So per SSTORE we can only invalidate 1 transaction (1 tx per sender in public mempool). If one changes a library via SETCODEFROM this 1 change could suddenly invalidate multiple txs in public mempool",
+      "createdAt": "2026-12-07T12:22:46.134000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Ah ok",
+      "createdAt": "2026-12-07T12:23:57.072000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "So is just that issue really?",
+      "createdAt": "2026-12-07T12:24:54.944000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Rest are existing behaviours",
+      "createdAt": "2026-12-07T12:25:10.840000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Not saying the scanning isn't ok though. It might be.\nBut independently, we are allowing contracts to change code which feel rather radical and could come with unknowns down the road. That'd be my main worry.",
+      "createdAt": "2026-12-07T12:25:53.719000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "e.g. allowing contracts to turn into EOAs is nothing we have spent much time thinking about and it'd be risky to go down that path without understanding the potential blast radius.",
+      "createdAt": "2026-12-07T12:27:06.913000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "frangio_",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "does it make sense to consider a prefix (like delegations) to mark code which may use SETCODEFROM",
+      "createdAt": "2026-12-07T12:27:14.994000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "what do you mean; a contract becoming a smart account? Wasn't that the whole point of AA?",
+      "createdAt": "2026-12-07T12:28:07.390000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Hasn't it been thought about for years?",
+      "createdAt": "2026-12-07T12:28:40.659000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "it helps with the scanning part, yes, but not sure that's the actual problem. I think it's more the unknowns that come from changing code.",
+      "createdAt": "2026-12-07T12:28:46.004000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "i mean the vice verca, a contract turning back into an EOA - feels like a significant change, and not well understood",
+      "createdAt": "2026-12-07T12:29:11.983000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "frangio_",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "i think the prefix also brings it closer to the familiar case of 7702 delegations which can already change and have been thought about",
+      "createdAt": "2026-12-07T12:29:36.574000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Is a nonce check; can only go to empty code if you have a nonce (i.e. were an EOA with 1 tx)",
+      "createdAt": "2026-12-07T12:29:59.855000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "So can't turn arbitary contracts into EOAs",
+      "createdAt": "2026-12-07T12:30:39.788000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "yeah i get that technically it's just deleting code (and storage? or are we now allowing eoas with storage too)",
+      "createdAt": "2026-12-07T12:31:01.334000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "but the implications are deeper",
+      "createdAt": "2026-12-07T12:31:12.800000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Also am not sure about it; which is why bringing it up on ACDT, was response to a concern on ACDE",
+      "createdAt": "2026-12-07T12:31:15.039000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "That you migrate and now have your ecrecover broken but only realise too late",
+      "createdAt": "2026-12-07T12:32:04.966000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "ok then let's ignore that one as it's then not needed in the discussion comparing the available options.",
+      "createdAt": "2026-12-07T12:32:09.722000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "yeah i get the rational and it makes sense but feels not worth the complexity.",
+      "createdAt": "2026-12-07T12:32:37.056000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Well is there a plan on how to handle that with the other approaches?",
+      "createdAt": "2026-12-07T12:32:37.387000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "they could allow you to go back too. e.g. you delete your pq storage slot and the marker. But not helpful to the discussion as this feels like it's not going to happen with any of the designs",
+      "createdAt": "2026-12-07T12:33:45.281000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "i.e. is either something we need; when they would all need it (or would be blocker)\n\nor its something we don't need, when it doesn't matter as an issue either way 🙂",
+      "createdAt": "2026-12-07T12:33:47.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "frangio_",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "for the issue of using ecrecover post migration i feel the framing of \"go back to eoa temporarily\" is wrong, the solution doesn't necessarily have that shape",
+      "createdAt": "2026-12-07T12:37:19.029000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "frangio_",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "for example the protocol could allow ecrecover if ecdsa sig is accompanied by pq sig for the same message (via a claim)",
+      "createdAt": "2026-12-07T12:38:18.114000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Aside: Since we are talking about ecrecover Default accounts need to support EIP-1271",
+      "createdAt": "2026-12-07T12:40:35.387000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "agree yeah, such solutions are way less radical to the protocol and existing assumptions that allowing contracts to turn into eoas (with storage)",
+      "createdAt": "2026-12-07T12:42:29.348000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "How do we check that the pq sig is paired to the ecdsa sig? This would be a route to explore if we want to enable cases after disabling ecrecover to re-enable it though 😅 \nFor instance the ecdsa sig account has to also approve the pq sig (not sure how we would check this)",
+      "createdAt": "2026-12-07T12:42:56.873000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "yeah they could. The latest pr for the option (4), set-key, supports that",
+      "createdAt": "2026-12-07T12:43:09.044000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "frangio_",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "i have to look at the details of how it would work. i imagine the pairing is done in some implicit way",
+      "createdAt": "2026-12-07T12:53:08.698000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "yes, you could have 2 proof frames and a function that calls hasclaim(...) on both. Would also have to double check that but it feels like there a solution.",
+      "createdAt": "2026-12-07T13:02:02.247000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vansh_sahay",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "fwiw on the code scan cost for (1): with #12794 SETCODEFROM halts in regular code, so the verifier scan rule in 8141 isnt needed anymore, we can add a rule in 8141 for whether a locked account can be a proof frame verifier",
+      "createdAt": "2026-12-07T13:14:48.829000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "It's not enought to just halt when stumbling over the opcode.",
+      "createdAt": "2026-12-07T13:21:11.565000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "I tried elaborating why here",
+      "createdAt": "2026-12-07T13:21:41+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vansh_sahay",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "i meant under your [#12794](https://github.com/ethereum/EIPs/pull/12794), not halting on the verify path, there SETCODEFROM only works in 7702 accounts, so regular contracts can never change code and only prefix identifiable accounts do, so it's more a variant of 3 than 1 and needs no scan",
+      "createdAt": "2026-12-07T13:31:57.681000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vansh_sahay",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "also related to pairing, under 8151 ecrecover stops for migrated accounts but `HASCLAIM(SECP256K1_VERIFIER, addr, msg)` still holds for them, so a contract that checks only the secp claim gets around 8151 whichever option we pick, pairing would need the protocol (or `HASCLAIM`) to enforce it",
+      "createdAt": "2026-12-07T13:32:57.700000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "I agree with that we should do either (1) or (4). My feeling is that (4) works, but things like ERC-1271 already show that we are adding features to the basic wallet, something what SETCODEFROM can do from within the protocol without needing changes to the basic wallet which require a fork. (1) is much more flexible by allowing the users to deploy any code on their current EOA. I feel like we should keep pursueing (1). (1) would for instance also make it possible to do ERC-1271 where the data is shipped as calldata, not as proof frame. \n\nBy writing this default account as defined in (4) I feel like we are assuming things what the user want, which is something I think we should not do: for instance if the user decides to upgrade, it now has an isValidSignature method which it previously did not have (as empty, non-delegated EOA) 🤔 \n\nThe rules that VERIFY frames cannot target code which has SETCODEFROM is fine, this just means that auto-upgrading wallets (by swapping out the library wallet code) is not possible. So in order to upgrade the user has to SETCODEFROM themselves.",
+      "createdAt": "2026-12-07T13:39:38.727000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "colinlyguo",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Good point. awaring of this while the pr is not opened yet. planning to do it after the discussion has mostly converged.",
+      "createdAt": "2026-12-07T13:39:55.530000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "colinlyguo",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "emm. It seems that there are no blockers for this already in current preferences. will open in a couple of hours.👨‍💻",
+      "createdAt": "2026-12-07T13:48:38.400000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Is an opinionated ADCE controlled wallet impl that needs forks to upgrade; which is what I thought we were trying to avoid with L1 AA vs what the L2s had in mind?",
+      "createdAt": "2026-12-07T13:49:43.802000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "> something what SETCODEFROM can do from within the protocol without needing changes to the basic wallet which require a fork. (1) is much more flexible by allowing the users to deploy any code on their current EOA. I feel like we should keep pursueing (1).\nI'd see (4) as a tiny subset of setcodefrom. There's nothing that setcodefrom cannot do that (4) can, and setcodefrom pays the price in impact/complexity.\n\n> By writing this default account as defined in (4) I feel like we are assuming things what the user want\nHow writes the setcodefrom migrator contract or the final wallet code. The default account is basically as if the protocol allowed users to start right away, and it basically supports setting a key + verifying a sig.\n\n> The rules that VERIFY frames cannot target code which has SETCODEFROM is fine, this just means that auto-upgrading wallets (by swapping out the library wallet code) is not possible.\nThis will be a scan for every called contract in the mempool. Every contract could potentially contain the bytecode.",
+      "createdAt": "2026-12-07T13:50:10.592000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "it's basically as opinionated as acde controlling the logic behind today's ecdsa verificiation. Default code replaces what ecdsa is to legacy tx types, with different crypto schemes for frames.",
+      "createdAt": "2026-12-07T13:52:17.163000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Add a VERIFIER opcode that is start of contract and cannot be deployed if also has SETCODEFROM (or other banned opcodes_; can only call contracts thast start with VERIFIER  at start in verify frame 🤷‍♂️",
+      "createdAt": "2026-12-07T13:53:53.085000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ben_a_adams",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Then just scan on deploy",
+      "createdAt": "2026-12-07T13:54:59.392000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "This is not full precise. SETCODEFROM only if its own phisical code. So the check is local (compare some code hashes), no delegatecall mode as I thought previously. Also, you can DELEGATECALL to yourself and this still works.",
+      "createdAt": "2026-12-07T14:12:32.722000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Also SETCODEFROM doesnt' work in VERIFY by definition, because VERIFY is static.",
+      "createdAt": "2026-12-07T14:16:25.018000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "It is about if a VERIFY frame calls into code which has SETCODEFROM but does not execute it itself. This means that if the VERIFY succeeds now, then if the code of the target changes (a different transaction calls SETCODEFROM on that account), we now have to re-execute the verify to see if it still passes or not.\nSo the idea is that if a VERIFY frame calls into code which has SETCODEFROM we do not allow it in public mempool, because if such code changes it could mass invalidate txs (mempool DoS)",
+      "createdAt": "2026-12-07T14:19:55.088000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "For option (4) if we do this now, and we ship something like (1) in the future then how do we allow this on the basic wallet, do we inject a method on the default wallet which would allow the account itself to use (1) (in this case SETCODEFROM)?",
+      "createdAt": "2026-12-07T14:21:01.837000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "VERIFY is STATICCALL. Any SETCODEFROM fails, no matter what subcall it is in.",
+      "createdAt": "2026-12-07T14:25:46.460000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jochembrouwer",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "You are thinking about this from the wrong perspective, it is about the VERIFY frame passing now, but then at a later point in time it fails.\nIf for a transaction X the VERIFY frame calls into the sender account, which then CALLs into a helper account A (this code has SETCODEFROM opcode in it, but this is not executed in the VERIFY mode), then the public mempool will accept it if sender and payer are APPROVEd.\nNow once a block passes a transaction has called SETCODEFROM on helper account A, changing the code.\nIf we now rerun transaction X it is now invalid (and all transactions which work like tx X are now also invalid)\n\nSo public mempool needs to treat accounts which contain SETCODEFROM as mutable accounts, just like EIP-7702 delegated accounts",
+      "createdAt": "2026-12-07T14:32:35.824000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "Yeah, I get it, but the promise that we can just execute arbitrary code in VERIFY will never be fullfilled. All this code scanning it is just some theater",
+      "createdAt": "2026-12-07T15:02:10.940000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-el",
+      "content": "One thing worth adding is that CODE can just be a SELFDELEGATE. So, everwhere in the table where we set code we could also set a delegation and avoid the bal + sync + code scanning, and can leverage default code as well as 7702 for migration.",
+      "createdAt": "2026-12-07T17:22:14.462000+00:00",
+      "attachments": []
+    }
+  ]
+}
