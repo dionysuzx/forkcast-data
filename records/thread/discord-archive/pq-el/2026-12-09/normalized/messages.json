@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-el",
   "date": "2026-12-09",
-  "messageCount": 9,
-  "sourceHash": "2973bb473ebd5cef537cb2df6efb19ddddafbf3ef456821dbe24da0c5d168f76",
-  "searchText": "we're talking cents, so i think that is worth it to secure your account. right now data dominates the cost and that isn't cheaper with native support i think SETSELFDELEGATE should close out the call frame successfully (like return) -> https://github.com/ethereum/EIPs/pull/12873 thoughts? I think it makes sense! Left a few comments. This also simplifies the spec, which is good adding some more checks to setselfdelegate - making sure delegate_address has code (shouldnt be a pre-compile or a 8141 protcol verifier) before setselfdelegate is called https://github.com/ethereum/EIPs/pull/12880 yeah good call! I pulled your changes over to the main pr at 12853, <@543900561460822016> . also replied to the comments you had <@508125616940515329> + incorporated them in [12853](https://github.com/ethereum/EIPs/pull/12853) <@796570016966770688> do you want to add tests for that or shall I? I think we're really close to having a very complete suite",
+  "messageCount": 28,
+  "sourceHash": "65796c218acba9297fa2ef299f10647777a1dcb3aa9852ebc2815d774a9ab48e",
+  "searchText": "we're talking cents, so i think that is worth it to secure your account. right now data dominates the cost and that isn't cheaper with native support i think SETSELFDELEGATE should close out the call frame successfully (like return) -> https://github.com/ethereum/EIPs/pull/12873 thoughts? I think it makes sense! Left a few comments. This also simplifies the spec, which is good adding some more checks to setselfdelegate - making sure delegate_address has code (shouldnt be a pre-compile or a 8141 protcol verifier) before setselfdelegate is called https://github.com/ethereum/EIPs/pull/12880 yeah good call! I pulled your changes over to the main pr at 12853, <@543900561460822016> . also replied to the comments you had <@508125616940515329> + incorporated them in [12853](https://github.com/ethereum/EIPs/pull/12853) <@796570016966770688> do you want to add tests for that or shall I? I think we're really close to having a very complete suite It may break your existing test right? That one would need to update / go? Take it. I can review when I get online in a few. Also, apologies that I only got around to that now, a summary of the decisions from yesterday's breakout call: - no `bogota-devnet-3`, instead immediately `hegota-devnet-0`. All decisions below apply to that devnet scope. - `SETSELFDELEGATE` (EIP-7851) instead of`SETCODEFROM` (EIP-8298) - no restriction within delegatecall, so reject this PR: https://github.com/ethereum/EIPs/pull/12858 - for the `ecRecover` behavior change (EIP-8151): - include a narrow exception mechanism via `TSTORE` as per this PR: https://github.com/ethereum/EIPs/pull/12862 - keep the gas changes that are currently in the EIP, revisit for later devnet - SSZ tree hashes for frames are considered for inclusion into the devnet still, aim is for decision async today - relevant PR is https://github.com/ethereum/EIPs/pull/12845 but changed to follow standard CL-style SHA-256 SSZ, with no custom EL variant - the `SELFDESTRUCT` removal (EIP-4758) stays out of devnet scope - no same-transaction `SELFDESTRUCT` refund - for future devnet, ask by app layer to consider either adding such a refund or adding back the removal + `TCREATE` (EIP-8360) - no adjustments to `MAX_VERIFY_GAS` for frames for now So we're supposed to make a decision on SSZ or not today. The PR by Etan (https://github.com/ethereum/EIPs/pull/12845) is what it would look like, but some of the details we can obviously still work on. Do people want to stretch for this? It's hard to underscore how great it would be have StableContainers so that future forks can more easily modify the fields in the tx. For instance, we have added `nonce_keys` to 8141 for future compatibility, but with the SSZ PR we actually wouldn't need it because we could easily just add it to the object later without affecting the hashing of the tx. Let's emoji vote here 👍 yes, 👎 no cc: <@&652918665943056397> <@&836981603216654336> <@&1070471163219824730> <@&1498675099480363029> <@&688101493978562687> I'm 👍 on the proposal still after thinking more about it yesterday But still with SHA256? Was it Justin who changed KECCAK256→SHA256? https://forkcast.org/calls/pqel/001/#t=6218 here the deeplink for the sha-256 rationale. An earlier commit of the PR had keccak-256 (eip-8526 style). this begs the obvious question: if frames are ssz, shouldn't blocks be too? https://eips.ethereum.org/EIPS/eip-7807 has been on the verge of inclusion a few times now and solves several safety issues with regards to sync and UX (proving inclusion of said transactions for example). the remaining reason not to do it was lack of EL support for ssz So we're supposed to make a decision on We've been scoping the 7851 specs wrt to this PR: https://github.com/ethereum/EIPs/pull/12853 for `SETSELFDELEGATE` as some things were still unclear. Can we look at this to try to finalize the spec for this? Otherwise there are still some holes to fill in. looking now Ah thanks for doing this! It will help get the spec over the line I think. Reposting here for those only interested in PQ: https://discord.com/channels/595666850260713488/745077610685661265/1580316766372896799 Can someone explain or link to explanation to stable containers and why this is handy for transaction hashing? <@&595685821026271242> https://discord.com/channels/595666850260713488/1569690395095470130/1580318684403208242 UserID: `728742484942782666` I think there are two things as to why its handy: - tree hashing, which lets us create efficient proofs about specific parts of a larger transaction (and which eventually gets more useful when tree hashing is used across the stack) - forward compatibility, baking specific tx fields to specific locations in the merkle tree, which lets some prover software remain unchanged when new frame types are added Quick `hegota-devnet-0` interop prep update from running a 5-EL x 3-CL local test network (Ethrex, Reth, Nethermind, plus locally patched Besu/Erigon for still-open PRs, with Lodestar, Teku, and Prysm): Good news first: EIP-8141 FrameTxs, EIP-7851 `SETSELFDELEGATE`, EIP-8151, and full end-to-end EIP-8483 validator/builder PQ registrations (EL -> CL -> BeaconState) are all working and finalizing cleanly across clients. A few things to align/fix before Friday: 1. **Nethermind (`hegota-devnet-0` @ `97e06201`)** - `InstructionSetSelfDelegate` returns `EvmExceptionType.Stop` (exits the call frame immediately per unmerged `EIPs#12853` / closed `#12873`) instead of pushing `1` and continuing per merged EIP-7851, causing a `-14` gas consensus split against Reth/Ethrex/Besu/Erigon. - Missing both EIP-8483 predeploy keys in `eth_config` (`systemContracts` returns 7 entries instead of 9). 2. **Reth (`hegota-devnet-0` @ `8869cdf3`)** - Missing both EIP-8483 predeploy keys in `eth_config` (`crates/rpc/rpc-eth-api/src/helpers/config.rs` only populates Cancun, Prague, and Amsterdam). 3. **EIP-8151 `TSTORE` vouching (`EIPs#12862`)** - Reth (`8869cdf3`) and Nethermind (`97e06201`) already have this active, while Ethrex (`15f0751a`), Erigon (`ba8c2ebd`), and Besu do not yet, so a `vouchAndRecover` tx splits (`+215,840` gas delta). Need all ELs aligned on whether `EIPs#12862` is in for `hegota-devnet-0`. 4. **`leanVM bindings-v0.23.0-beta.2` cutover** - `sys-asm#60`, `EELS#4084` (`167dd231`), and merged `ethereum-genesis-generator#351` are now on `0x00001d5A...` / `0x00001d22...`, while client `hegota-devnet-0` branches are still on `894003a` (`0x0000cb47...` / `0x00001897...`). Let's coordinate the bump so we don't mismatch on launch. Also if Geth has a `hegota-devnet-0` branch ready soon let us know so we can pull it into testing.",
   "excerpts": [
     {
       "author": "lightclient",
@@ -76,6 +76,158 @@
       "parent": "",
       "content": "<@796570016966770688> do you want to add tests for that or shall I? \n\nI think we're really close to having a very complete suite",
       "createdAt": "2026-12-09T11:07:55.025000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It may break your existing test right?",
+      "createdAt": "2026-12-09T12:47:02.928000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "That one would need to update / go?",
+      "createdAt": "2026-12-09T12:47:21.863000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m0_ox",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Take it. I can review when I get online in a few.",
+      "createdAt": "2026-12-09T12:56:57.022000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ansgar.eth",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Also, apologies that I only got around to that now, a summary of the decisions from yesterday's breakout call:\n- no `bogota-devnet-3`, instead immediately `hegota-devnet-0`. All decisions below apply to that devnet scope.\n- `SETSELFDELEGATE` (EIP-7851) instead of`SETCODEFROM` (EIP-8298)\n  - no restriction within delegatecall, so reject this PR: https://github.com/ethereum/EIPs/pull/12858\n- for the `ecRecover` behavior change (EIP-8151):\n  - include a narrow exception mechanism via `TSTORE` as per this PR: https://github.com/ethereum/EIPs/pull/12862\n  - keep the gas changes that are currently in the EIP, revisit for later devnet\n- SSZ tree hashes for frames are considered for inclusion into the devnet still, aim is for decision async today\n  - relevant PR is https://github.com/ethereum/EIPs/pull/12845 but changed to follow standard CL-style SHA-256 SSZ, with no custom EL variant\n- the `SELFDESTRUCT` removal (EIP-4758) stays out of devnet scope\n  - no same-transaction `SELFDESTRUCT` refund\n  - for future devnet, ask by app layer to consider either adding such a refund or adding back the removal + `TCREATE` (EIP-8360)\n- no adjustments to `MAX_VERIFY_GAS` for frames for now",
+      "createdAt": "2026-12-09T13:27:27.835000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lightclient",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "So we're supposed to make a decision on SSZ or not today. The PR by Etan (https://github.com/ethereum/EIPs/pull/12845) is what it would look like, but some of the details we can obviously still work on.\n\nDo people want to stretch for this? It's hard to underscore how great it would be have StableContainers so that future forks can more easily modify the fields in the tx. For instance, we have added `nonce_keys` to 8141 for future compatibility, but with the SSZ PR we actually wouldn't need it because we could easily just add it to the object later without affecting the hashing of the tx.\n\nLet's emoji vote here 👍 yes, 👎 no",
+      "createdAt": "2026-12-09T14:31:19.892000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lightclient",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "cc: <@&652918665943056397> <@&836981603216654336> <@&1070471163219824730> <@&1498675099480363029> <@&688101493978562687>",
+      "createdAt": "2026-12-09T14:32:04.709000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lightclient",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I'm 👍 on the proposal still after thinking more about it yesterday",
+      "createdAt": "2026-12-09T14:32:20.439000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "But still with SHA256? Was it Justin who changed KECCAK256→SHA256?",
+      "createdAt": "2026-12-09T14:34:49.610000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "etan_status",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://forkcast.org/calls/pqel/001/#t=6218 here the deeplink for the sha-256 rationale. An earlier commit of the PR had keccak-256 (eip-8526 style).",
+      "createdAt": "2026-12-09T15:12:06.196000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "arnetheduck",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "this begs the obvious question: if frames are ssz, shouldn't blocks be too? https://eips.ethereum.org/EIPS/eip-7807 has been on the verge of inclusion a few times now and solves several safety issues with regards to sync and UX (proving inclusion of said transactions for example). the remaining reason not to do it was lack of EL support for ssz",
+      "createdAt": "2026-12-09T15:18:47.546000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "draganrakita",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "So we're supposed to make a decision on",
+      "createdAt": "2026-12-09T15:36:43.233000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m0_ox",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We've been scoping the 7851 specs wrt to this PR: https://github.com/ethereum/EIPs/pull/12853 for `SETSELFDELEGATE` as some things were still unclear. Can we look at this to try to finalize the spec for this? Otherwise there are still some holes to fill in.",
+      "createdAt": "2026-12-09T15:49:54.394000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lightclient",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "looking now",
+      "createdAt": "2026-12-09T17:56:12.453000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m0_ox",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Ah thanks for doing this! It will help get the spec over the line I think.",
+      "createdAt": "2026-12-09T17:59:44.373000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Reposting here for those only interested in PQ: https://discord.com/channels/595666850260713488/745077610685661265/1580316766372896799",
+      "createdAt": "2026-12-09T20:15:58.366000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "chfast",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Can someone explain or link to explanation to stable containers and why this is handy for transaction hashing?",
+      "createdAt": "2026-12-09T20:20:51.147000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "sky.cactus",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@&595685821026271242> https://discord.com/channels/595666850260713488/1569690395095470130/1580318684403208242 UserID: `728742484942782666`",
+      "createdAt": "2026-12-09T20:23:24.163000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "wemeetagain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think there are two things as to why its handy:\n- tree hashing, which lets us create efficient proofs about specific parts of a larger transaction (and which eventually gets more useful when tree hashing is used across the stack)\n- forward compatibility, baking specific tx fields to specific locations in the merkle tree, which lets some prover software remain unchanged when new frame types are added",
+      "createdAt": "2026-12-09T22:45:27.354000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "qu0b",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Quick `hegota-devnet-0` interop prep update from running a 5-EL x 3-CL local test network (Ethrex, Reth, Nethermind, plus locally patched Besu/Erigon for still-open PRs, with Lodestar, Teku, and Prysm):\n\nGood news first: EIP-8141 FrameTxs, EIP-7851 `SETSELFDELEGATE`, EIP-8151, and full end-to-end EIP-8483 validator/builder PQ registrations (EL -> CL -> BeaconState) are all working and finalizing cleanly across clients.\n\nA few things to align/fix before Friday:\n\n1. **Nethermind (`hegota-devnet-0` @ `97e06201`)**\n   - `InstructionSetSelfDelegate` returns `EvmExceptionType.Stop` (exits the call frame immediately per unmerged `EIPs#12853` / closed `#12873`) instead of pushing `1` and continuing per merged EIP-7851, causing a `-14` gas consensus split against Reth/Ethrex/Besu/Erigon.\n   - Missing both EIP-8483 predeploy keys in `eth_config` (`systemContracts` returns 7 entries instead of 9).\n2. **Reth (`hegota-devnet-0` @ `8869cdf3`)**\n   - Missing both EIP-8483 predeploy keys in `eth_config` (`crates/rpc/rpc-eth-api/src/helpers/config.rs` only populates Cancun, Prague, and Amsterdam).\n3. **EIP-8151 `TSTORE` vouching (`EIPs#12862`)**\n   - Reth (`8869cdf3`) and Nethermind (`97e06201`) already have this active, while Ethrex (`15f0751a`), Erigon (`ba8c2ebd`), and Besu do not yet, so a `vouchAndRecover` tx splits (`+215,840` gas delta). Need all ELs aligned on whether `EIPs#12862` is in for `hegota-devnet-0`.\n4. **`leanVM bindings-v0.23.0-beta.2` cutover**\n   - `sys-asm#60`, `EELS#4084` (`167dd231`), and merged `ethereum-genesis-generator#351` are now on `0x00001d5A...` / `0x00001d22...`, while client `hegota-devnet-0` branches are still on `894003a` (`0x0000cb47...` / `0x00001897...`). Let's coordinate the bump so we don't mismatch on launch.\n\nAlso if Geth has a `hegota-devnet-0` branch ready soon let us know so we can pull it into testing.",
+      "createdAt": "2026-12-09T23:16:44.419000+00:00",
       "attachments": []
     }
   ]
