@@ -1,0 +1,294 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/waggle-slowness",
+  "date": "2026-12-11",
+  "messageCount": 34,
+  "sourceHash": "27f3d2ad9bb3b65b717e9618ae9291162f856be370ba8677653414ab4a3ee96d",
+  "searchText": "teku should also look into this as there appear to be massive issues when teku publishes <@720075860807254059> on it already 😄 if you have more details, please share them here on whether we should try WAP or not, we 100% should imo, even if it only serves to inform for further refinement for the future Teku handles Waggle aggregates fine when there are few per slot and almost stops, both receiving and publishing, once there are more than about a dozen. it looks like the your executor becomes saturated, so there might be some inefficiency somewhere in there this causes very slow propagation, here is the comparison for data you publish <@1035747431461167125> should probably also take a look Nimbus is running with wap parameters already afaict, pls fix <@785811170387951616> (not sure whom to tag, please forward if incorrect) > your executor becomes saturated yeah this is pretty much what I am fixing atm. cool I believe a big difference between gossipsub and woof is the fact that requests make slow nodes a far bigger factor. unfortunately there do not seem to be metrics for requests that are timing out, but i encourage all clients to implement tracking which peers are slow to respond, and prioritize other peers over them. this should take load off of slow peers and reduce the overall number of duplicates furthermore, covered aggregates should no longer be requested. <@&1573153274616356916> if you are a client dev, please take a look at this table and maybe we can fix up the network before we move on, barnabas has enabled upgradoor <@1000001410538151996> is this some experiment or will the EIP be updated accordingly? https://github.com/sigp/lighthouse/commit/6347d283f30ccaa0910a28a22b86b98b8020dc13 That is an experiment that might make its way into the eip We need to reduce announcement traffic as well Ok our teku images have been updated and rolled out and things are looking a lot better. I have found another bottleneck that I want to fix but most of the original problem is gone. yes SEACAST shows improvements (in simulations), I think partly because it is not trying to redesign from scratch based on a simple looking idea, but iterates on what works in what we have and use, and tries to solve what doesn't work, at the protocol level. Here are a few differentiators, not an exhaustive list: 1. **Forwarding nodes push each chunk on as it arrives when reasonable**: a pushed hop costs one trip, a pulled hop three. SEACAST aims to push where the duplicate risk is low to reduce latency, so eventually it does change to announce and pull mode only, but tries to do it wisely. 2. **The source pushes and stripes**: the source explicitly spreads different chunks to different peers, so its neighbours can serve each other at once. 3. **A short ask window, then a re-ask to another holder**. SEACAST’s window is 200 ms at 50 Mbps and above, with a 400 ms promise (see later what it means at parking). WOOF's, as deployed, is 762 ms, longer than the 0.6 s between aggregator positions. Of course numbers can be tuned in both, and I’m working on making these adaptive in SEACAST. 4. **Parking a peer that broke its promise**: parking is a short-term protection mechanism I developed for SEACAST. WOOF instead keeps asking a peer that did not respond, and that can hit back even without malicious peers. 5. **The erasure code**: any 17 of 34 larger chunks rebuild the aggregate, against all 64 plain ones in WOOF. 6. **Offers sent on arrival to a limited subset only, not 50 or 100 peers**. For the rest it uses an improved variant of GossipSub’s heartbeat-based gossip. At the moment SEACAST aims to have symmetric relations like GossipSub (the mesh). I investigate nor requiring symmetry, but I’m reluctant to drop it as a concept until we have scoring settled. 7. **Short queues (a byte window) and answers owed, not dropped, at a full queue**: this protects the hold-back under load. 8. **Byte savings within a group, with a number of techniques**: no pushes or offers of what a peer holds; cancels at write time; the decode claim; holdings sent on the urgent lane. 9. **More pushes from fast uplinks**: SEACAST allows nodes with high bandwidth to push more aggressively (still respecting duplicate risk, its own uplink window and each peer’s queue). A push that a full queue refuses becomes an offer instead. 10. **Dropping a slot's groups once they are past their usefulness**: it helps across slots under load, when we look at the big picture with many traffic types, some with strict deadlines There is a go and a rust implementation. In that table what are the values supposed to be? E.g ‘timeout’, what timeout is this and what is the value supposed to be? And I see silver differs from others in that is doesn’t ask for anything until the header is validated. Is that wrong? We are supposed to ask for chunks before validating the header? That is request timeout. E.g. how much time we wait before retrying with another peer. More interesting however are the first two columns and the last column. Clients differ quite a bit regarding how they track peers that have violated this timeout, ranging from not at all to cross-aggregate. In order to take load off the small nodes, it would be beneficial to have some tracking of failed requests, or at least a proxy metric like nimbus does: send queue length. Finally, the last column: later waves are made worse by the fact that some nodes still propagate older aggregates even though another aggregate covering the older one has arrived. I mean, that is a tiny bit more resilient against lying nodes, as you request nothing from them, however, with announce and pull this will cause issues (as the header is delivered with the first chunk). Also, currently that means that silver has to get a proactive push before it requests. As you don't emit telemetry, it is hard to say what that does to your performance (from my end) forwarding covered aggregates: I did ask on the Woof spec PR (although I no longer see that comment) about that behaviour and whether clients should check covered aggregates, because this behaviour it ot mentioned in the spec. we do emit some telemetry, but I removed a fair amount because I was told it was dishonest. (if you mean the otel metrics) Ah, apologies, I should have been more precise in my wording, I mean for the stats that I looked at btw, for protecting small nodes it might be worth considering whether all nodes should announce to all peers b/c if a slow nodes announces to 100s of peers it can receive 100s of pull requests (as mentioned here: https://github.com/ethereum/EIPs/pull/12792#discussion_r4798295353) Okay looking… both branches updated yes, we should restrict that. Announcing to 4 - 6 nodes every 50ms works better and saves lots of uplink bandwidth especially for small nodes indeed, we discussed this when you said you just announce to all peers. IMHO It is needed should clients impl this for the current devnet? Maybe not for this but for future devnet. My proposed change to woof is https://github.com/ethereum/EIPs/pull/12792/changes/a462c0c0772723c833c3e4e05ce046fea633850f should there also be total limit - or time limit on how many rounds of announcement? at 250 peers you could keep going for > 3s eventually we should let everyone know that we have assembled the proof. I think its okay we are announcing for more than 3s. That does not necessary mean that peers will get proofs later. But sure we can simulate and check",
+  "excerpts": [
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "teku should also look into this as there appear to be massive issues when teku publishes <@720075860807254059>",
+      "createdAt": "2026-12-11T00:27:06.026000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lucassaldanhaconsensys",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "on it already 😄",
+      "createdAt": "2026-12-11T00:27:16.916000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lucassaldanhaconsensys",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if you have more details, please share them here",
+      "createdAt": "2026-12-11T00:27:34.220000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "on whether we should try WAP or not, we 100% should imo, even if it only serves to inform for further refinement for the future",
+      "createdAt": "2026-12-11T00:31:18.346000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Teku handles Waggle aggregates fine when there are few per slot and almost stops, both receiving and publishing, once there are more than about a dozen.\n\nit looks like the your executor becomes saturated, so there might be some inefficiency somewhere in there",
+      "createdAt": "2026-12-11T00:35:48.620000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this causes very slow propagation, here is the comparison for data you publish\n\n<@1035747431461167125> should probably also take a look",
+      "createdAt": "2026-12-11T00:38:42.609000+00:00",
+      "attachments": [
+        {
+          "type": "image/webp",
+          "origin_name": "image.png",
+          "content": "043466756fd905c5854d436d17f08242f0baec3ba8fc081c3a6738361d7440a3"
+        }
+      ]
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Nimbus is running with wap parameters already afaict, pls fix <@785811170387951616> (not sure whom to tag, please forward if incorrect)",
+      "createdAt": "2026-12-11T01:03:54.835000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lucassaldanhaconsensys",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> your executor becomes saturated\nyeah this is pretty much what I am fixing atm. cool",
+      "createdAt": "2026-12-11T01:14:32.164000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I believe a big difference between gossipsub and woof is the fact that requests make slow nodes a far bigger factor. unfortunately there do not seem to be metrics for requests that are timing out, but i encourage all clients to implement tracking which peers are slow to respond, and prioritize other peers over them. this should take load off of slow peers and reduce the overall number of duplicates \n\nfurthermore, covered aggregates should no longer be requested. \n\n<@&1573153274616356916> if you are a client dev, please take a look at this table and maybe we can fix up the network before we move on, barnabas has enabled upgradoor",
+      "createdAt": "2026-12-11T01:41:47.831000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "d95246023829294a3f43d58f1aa7342f4179cf6cf342e06a291750f9f088e349"
+        }
+      ]
+    },
+    {
+      "author": "lucassaldanhaconsensys",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@1000001410538151996> is this some experiment or will the EIP be updated accordingly? https://github.com/sigp/lighthouse/commit/6347d283f30ccaa0910a28a22b86b98b8020dc13",
+      "createdAt": "2026-12-11T02:22:29.329000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "That is an experiment that might make its way into the eip",
+      "createdAt": "2026-12-11T02:29:35.614000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We need to reduce announcement traffic as well",
+      "createdAt": "2026-12-11T02:29:55.756000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lucassaldanhaconsensys",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ok our teku images have been updated and rolled out and things are looking a lot better. I have found another bottleneck that I want to fix but most of the original problem is gone.",
+      "createdAt": "2026-12-11T03:08:09.478000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes",
+      "createdAt": "2026-12-11T03:38:33.517000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "SEACAST shows improvements (in simulations), I think partly because it is not trying to redesign from scratch based on a simple looking idea, but iterates on what works in what we have and use, and tries to solve what doesn't work, at the protocol level.\n\nHere are a few differentiators, not an exhaustive list:\n\n1. **Forwarding nodes push each chunk on as it arrives when reasonable**: a pushed hop costs one trip, a pulled hop three. SEACAST aims to push where the duplicate risk is low to reduce latency, so eventually it does change to announce and pull mode only, but tries to do it wisely.\n\n2. **The source pushes and stripes**: the source explicitly spreads different chunks to different peers, so its neighbours can serve each other at once.\n\n3. **A short ask window, then a re-ask to another holder**. SEACAST’s window is 200 ms at 50 Mbps and above, with a 400 ms promise (see later what it means at parking). WOOF's, as deployed, is 762 ms, longer than the 0.6 s between aggregator positions. Of course numbers can be tuned in both, and I’m working on making these adaptive in SEACAST.\n\n4. **Parking a peer that broke its promise**: parking is a short-term protection mechanism I developed for SEACAST. WOOF instead keeps asking a peer that did not respond, and that can hit back even without malicious peers.\n\n5. **The erasure code**: any 17 of 34 larger chunks rebuild the aggregate, against all 64 plain ones in WOOF.\n\n6. **Offers sent on arrival to a limited subset only, not 50 or 100 peers**. For the rest it uses an improved variant of GossipSub’s heartbeat-based gossip. At the moment SEACAST aims to have symmetric relations like GossipSub (the mesh). I investigate nor requiring symmetry, but I’m reluctant to drop it as a concept until we have scoring settled.\n\n7. **Short queues (a byte window) and answers owed, not dropped, at a full queue**: this protects the hold-back under load.",
+      "createdAt": "2026-12-11T05:41:06.268000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "8. **Byte savings within a group, with a number of techniques**: no pushes or offers of what a peer holds; cancels at write time; the decode claim; holdings sent on the urgent lane.\n\n9. **More pushes from fast uplinks**: SEACAST allows nodes with high bandwidth to push more aggressively (still respecting duplicate risk, its own uplink window and each peer’s queue). A push that a full queue refuses becomes an offer instead.\n\n10. **Dropping a slot's groups once they are past their usefulness**: it helps across slots under load, when we look at the big picture with many traffic types, some with strict deadlines",
+      "createdAt": "2026-12-11T05:41:30.441000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "There is a go and a rust implementation.",
+      "createdAt": "2026-12-11T05:41:34.690000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "In that table what are the values supposed to be? E.g ‘timeout’, what timeout is this and what is the value supposed to be?",
+      "createdAt": "2026-12-11T07:17:21.127000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And I see silver differs from others in that is doesn’t ask for anything until the header is validated. Is that wrong? We are supposed to ask for chunks before validating the header?",
+      "createdAt": "2026-12-11T07:19:55.902000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "That is request timeout. E.g. how much time we wait before retrying with another peer.\n\nMore interesting however are the  first two columns and the last column. \n\nClients differ quite a bit regarding how they track peers that have violated this timeout, ranging from not at all to cross-aggregate. In order to take load off the small nodes, it would be beneficial to have some tracking of failed requests, or at least a proxy metric like nimbus does: send queue length.\n\nFinally, the last column: later waves are made worse by the fact that some nodes still propagate older aggregates even though another aggregate covering the older one has arrived.",
+      "createdAt": "2026-12-11T07:30:36.582000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I mean, that is a tiny bit more resilient against lying nodes, as you request nothing from them, however, with announce and pull this will cause issues (as the header is delivered with the first chunk). Also, currently that means that silver has to get a proactive push before it requests.\n\nAs you don't emit telemetry, it is hard to say what that does to your performance (from my end)",
+      "createdAt": "2026-12-11T07:33:22.022000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "forwarding covered aggregates: I did ask on the Woof spec PR (although I no longer see that comment) about that behaviour and whether clients should check covered aggregates, because this behaviour it ot mentioned in the spec.",
+      "createdAt": "2026-12-11T07:42:19.731000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we do emit some telemetry, but I removed a fair amount because I was told it was dishonest.",
+      "createdAt": "2026-12-11T07:43:00.671000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(if you mean the otel metrics)",
+      "createdAt": "2026-12-11T07:44:36.117000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "danielknopik",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ah, apologies, I should have been more precise in my wording, I mean for the stats that I looked at",
+      "createdAt": "2026-12-11T07:44:38.137000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "btw, for protecting small nodes it might be worth considering whether all nodes should announce to all peers b/c if a slow nodes announces to 100s of peers it can receive 100s of pull requests (as mentioned here: https://github.com/ethereum/EIPs/pull/12792#discussion_r4798295353)",
+      "createdAt": "2026-12-11T08:37:09.354000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Okay looking…",
+      "createdAt": "2026-12-11T09:32:17.164000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "agnxsh",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "both branches updated",
+      "createdAt": "2026-12-11T11:55:49.982000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, we should restrict that. Announcing to 4 - 6 nodes every 50ms works better and saves lots of uplink bandwidth especially for small nodes",
+      "createdAt": "2026-12-11T13:42:53.263000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "cskiraly",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "indeed, we discussed this when you said you just announce to all peers. IMHO It is needed",
+      "createdAt": "2026-12-11T13:53:08.481000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "should clients impl this for the current devnet?",
+      "createdAt": "2026-12-11T13:56:39.042000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Maybe not for this but for future devnet. \n\nMy proposed change to woof is https://github.com/ethereum/EIPs/pull/12792/changes/a462c0c0772723c833c3e4e05ce046fea633850f",
+      "createdAt": "2026-12-11T13:59:32.585000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "vladimir_ea",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "should there also be total limit - or time limit on how many rounds of announcement? at 250 peers you could keep going for > 3s",
+      "createdAt": "2026-12-11T14:02:45.095000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "eventually we should let everyone know that we have assembled the proof. I think its okay we are announcing for more than 3s. That does not necessary mean that peers will get proofs later. \n\nBut sure we can simulate and check",
+      "createdAt": "2026-12-11T14:12:40.060000+00:00",
+      "attachments": []
+    }
+  ]
+}

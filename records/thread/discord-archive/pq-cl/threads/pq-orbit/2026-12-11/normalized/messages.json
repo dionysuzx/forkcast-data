@@ -1,0 +1,544 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/pq-orbit",
+  "date": "2026-12-11",
+  "messageCount": 66,
+  "sourceHash": "bcdc254ddedcaa4581701c194940fdb567d1e966753736747eaadabeafd16204",
+  "searchText": "let's move the discussion for preregistrations and deposit contract [here](https://discord.com/channels/595666850260713488/1580200159881592964). <@792404665068158998> I guess there are moving pieces here. Sure, in a discussion solely on pq-preregistrations and deposit contract the rest is not much related. Here we are discussing pq-orbit, this is why the max-eb part came in etc. E.g., if we had leanVM ready today and move on pq-gasper, then the discussion wouldn't mix those two. It's the first time that 2 hard forks should be essentially treated as 1 in 2 steps, so it makes sense to have Hegota specs depending on I* I won't be joining today's breakout and I'm still looking into attester selection part. Once it's done, I'd like to introduce some good refactors, but feel free to beat me to it. That can also work! I am in the process of cleaning some things up myself, it's definitely in a bit of a messy state since lots of fast iteration. Feel free to suggest anything/ask any question ahhh this is the right public thread need to bookmark these places here there's too many threads. I'm working on a PR for Heze to deal with pq-registrations. It's tricky to deal with the interaction of the pending consolidations queue and the pq-registrations consolidations. The two forks are intertwined in this case, would you mind <@520034910149410861> if I open a PR to your repo perhaps later with the I counterpart for this? probably we need a similar one for PQ-Gasper. sure go ahead I guess open the PR directly to https://github.com/ethereum/consensus-specs/tree/pq-orbit though Given we'd have 128 or 256 signatures per slot or something, wondering what's the right approach: - `ATTESTATION_SUBNET_COUNT_PQ = 1` - keep 64 subnets and have everyone subscribe to all of them (with very few attestations per subnet) I prefer one subnet Intuitively that seems preferable to me too we do PTC with a single subnet at the similar scale anyways and it seems to be working I think mathematically it's equivalent to have one subnet with higher mesh than many subnets and register to each. So a single subnet seems natural to me, but perhaps we need to tweak to how many peers we forward why would we need a higher mesh? I'm assuming that we went to start testing with same parameters as current propagation, and it looks to me that the two are equivalent: register to all subnets or just one but propagate to more as if you were propagating in each subnet I'm not claiming it needs to be linear though It'd be very nice to benchmark this. Actually if it's global and we pick peers randomly then it's the same as today if we keep the same number of peers we forward > just one but propagate to more as if you were propagating in each subnet I guess I don't really see why we would need to mimick the \"subscribe to all subnets\" behavior if we went with a single subnet, there's going to be plenty of time for attestation propagation now that there's no aggregation. In principle forwarding each attestation to 8 different peers (mimicking the different subnet behavior) is better because it immediately spreads out the load, but I am not sure this would make much of a difference given that there is no source bottleneck (attestations come from different sources already)? I would imagine it works just fine with single subnet and `D=8` or maybe even less We most likely want less than 8, the graph becomes much larger now right? So most likely with much less than 8 we're still at less than 3 of diameter. I guess we need to simulate this but I'd expect less than 8 to be the optimal number with and without subnets That 8 number was chosen without taking into account the large nature of these new objects one advantage of having multiple subnets could be the path diversity that we introduce. I.e. with one large gossipsub subnet each peer propagates the attestations to ~8 other peers. With 64 small subnets mesh could be smaller for each subnet (say 3). And for each subnet the peer potentially might have different peer set in its meshes totaling to 64 x <mesh size> for the actual peer to whom we propagate. I wouldn't be surprised if with 64 smaller subnets propagation will be actually faster (worth simulating). But more gossipsub subnets is just uglier design IMO. If one subnet is good enough maybe we should just go with it. I don't think you get path diversity and you get the opposite right? Intead of one large random graph you have many smaller ones It should have much less paths If everyone subscribed to every smaller subnet then from individual peer perspective it sends less messages per each link, but it has more of such links unless every subnet ends up having the same mesh peers which is unlikely. But worth checking the hypothesis are we assuming also changing the subnet mapping? with the current mapping, 128 or 256 attesters gives us 1 or 2 committees per slot Its tricky to change the forward count just for one topic. We can do this but i dont think any impl supports this out of the box. So if it works with D=8 we should just use it. On multiple subnets that might not be as nice because each individual attestation will be forwarded later as home nodes will have D * num_att forwards in parallel. now I'm not sure I want to work out the I* counterpart to https://github.com/ethereum/consensus-specs/pull/5987 on orbit or PQ-Gasper, what's there already should give some idea of the sort of treatment that I* needs to do, I'll wait for a decision on this issue before working it did you upstream the pq-orbit branch <@520034910149410861> so that I do something useful and I review it? I think it would be valuable to have the I* part spec'd out before the decision. Feel free to make a PR to pq-gasper. We might not merge it, but it should tell us about it's complexity. nah, will, review Francesco's part, seems like a better investment of my time which I don't have much ahh it's still on the ethlabs repo it seems No it's not. ahh not found ithttps://github.com/ethereum/consensus-specs/tree/pq-orbit Btw not sure if y'all noticed, but the pq-orbit EIP was assigned to EIP-8558. I think we should come up with a better name than \"Post-Quantum Consensus Without Aggregation\" 😅 Maybe something with \"Orbit\" in the name. A nit, but I would prefer the `XMSSSignatures` to be a list of vectors rather than flattened. It has zero overhead and makes the caller receive a native object simpler instead of having to manually interpret it ~~`ValidatorPreregistrationRequests` I do not think we want this in I*? would you want to allow weird BLS validators to stay and allow them to register after the fork? I would remove the requests entirely from the block.~~ Forget about this, I just realized this is the Lido thing, not the PQ regs Same for the builder Note to self and other implementers making`TIMELY_SOURCE_WEIGHT` and the such be fork dependent may come back at us and bite us horribly! at least we are in the \"happy\" situation that attestations for a block in H cannot be included in blocks in I so that family of edge cases is gone. But still this is something completely new. Nice one on ` at the position of the epoch modulo ATTESTING_SET_EPOCHS`, we should've done the same with other lookahead/behinds! 🤦‍♂️ . I'm live reviewing, this should be much better on a PR on github 🙂 `apply_parent_execution_payload` will be a nightmare at the first block in the fork because all signatures and objects will be BLS and the current block being processed will be XMSS in particular we would have already ditched all validators/pubkeys, etc.. I think this leaks into the specs because of this. Like the `BuilderDepositRequests` objects being defined here still have BLS keyus Yeah I think those requests types need to be changed to XMSS This reminds me. We'll need to keep the PQ registration requests in `ExecutionRequests` until J* due to complexities. I [fixed this](https://github.com/ethereum/consensus-specs/commit/0ee8a0e2f0025047b0874dc333d20f95f58a6f15) in pq-gasper last week. But they will not be processed after the PQ fork of course. This would be the first time we're removing an execution request type. Unforeseen issues. I don't know how the spec will solve the parent payload issue So I really would like to see this. Storing the requests in Hegota is easy/simple. Processing them in the PQ fork is where the complexity is & that's where the edge cases will be. Maybe <@520034910149410861> can work on this if you don't have time? It would be tough to truly evaluate it without that part. You have guarantee of no loops and the only thing to add is the check that the target has a self delegation to honor a consolidation I'll write a minimal one Just md changes on top of Francesco's Sounds good. Thank you 🙏 <@520034910149410861> a question for you: if we are fine consuming consolidations at the fork, we should be fine also consuming the entire consolidation queue coming from usual execution requests correct? yeah that would be fine, but why? Doesn't it just complicate things? Or do you mean if we don't do the consolidation through pq registration route, and instead just drain the whole consolidation queue at the fork and have that be the route? I can, yeah nah I mean if there are weird edge cases where validators have both consolidations in the EL queue and in the PQ queue at the same time, draining them all in the fork is simpler, but I think I have a design where this situation can be avoided at Heze > A nit, but I would prefer the XMSSSignatures to be a list of vectors rather than flattened. It has zero overhead and makes the caller receive a native object simpler instead of having to manually interpret it replacing it",
+  "excerpts": [
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "let's move the discussion for preregistrations and deposit contract [here](https://discord.com/channels/595666850260713488/1580200159881592964).",
+      "createdAt": "2026-12-11T07:34:26.660000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gkoumout",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@792404665068158998> I guess there are moving pieces here. Sure, in a discussion solely on pq-preregistrations and deposit contract the rest is not much related. \n\nHere we are discussing pq-orbit, this is why the max-eb part came in etc. E.g., if we had leanVM ready today and move on pq-gasper, then the discussion wouldn't mix those two.",
+      "createdAt": "2026-12-11T07:37:52.307000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gkoumout",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It's the first time that 2 hard forks  should be essentially treated as 1 in 2 steps, so it makes sense to have Hegota specs depending on I*",
+      "createdAt": "2026-12-11T07:38:38.997000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jih2nn",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I won't be joining today's breakout and I'm still looking into attester selection part. Once it's done, I'd like to introduce some good refactors, but feel free to beat me to it.",
+      "createdAt": "2026-12-11T08:22:40.445000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "That can also work!",
+      "createdAt": "2026-12-11T09:20:46.949000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I am in the process of cleaning some things up myself, it's definitely in a bit of a messy state since lots of fast iteration.  Feel free to suggest anything/ask any question",
+      "createdAt": "2026-12-11T09:26:32.759000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ahhh this is the right public thread",
+      "createdAt": "2026-12-11T10:33:02.390000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "need to bookmark these places here there's too many threads. I'm working on a PR for Heze to deal with pq-registrations. It's tricky to deal with the interaction of the pending consolidations queue and the pq-registrations consolidations.",
+      "createdAt": "2026-12-11T10:34:00.167000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The two forks are intertwined in this case, would you mind <@520034910149410861> if I open a PR to your repo perhaps later with the I counterpart for this? probably we need a similar one for PQ-Gasper.",
+      "createdAt": "2026-12-11T10:34:55.316000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "sure go ahead",
+      "createdAt": "2026-12-11T10:51:46.536000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I guess open the PR directly to https://github.com/ethereum/consensus-specs/tree/pq-orbit though",
+      "createdAt": "2026-12-11T10:52:40.694000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Given we'd have 128 or 256 signatures per slot or something, wondering what's the right approach:\n- `ATTESTATION_SUBNET_COUNT_PQ = 1`\n- keep 64 subnets and have everyone subscribe to all of them (with very few attestations per subnet)",
+      "createdAt": "2026-12-11T10:57:48.740000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I prefer one subnet",
+      "createdAt": "2026-12-11T10:58:03.962000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Intuitively that seems preferable to me too",
+      "createdAt": "2026-12-11T10:58:16.564000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we do PTC with a single subnet at the similar scale anyways and it seems to be working",
+      "createdAt": "2026-12-11T10:59:11.674000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think mathematically it's equivalent to have one subnet with higher mesh than many subnets and register to each. So a single subnet seems natural to me, but perhaps we need to tweak to how many peers we forward",
+      "createdAt": "2026-12-11T11:00:25.958000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "why would we need a higher mesh?",
+      "createdAt": "2026-12-11T11:03:19.631000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm assuming that we went to start testing with same parameters as current propagation, and it looks to me that the two are equivalent: register to all subnets or just one but propagate to more as if you were propagating in each subnet",
+      "createdAt": "2026-12-11T11:08:55.649000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm not claiming it needs to be linear though",
+      "createdAt": "2026-12-11T11:10:02.883000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jih2nn",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It'd be very nice to benchmark this.",
+      "createdAt": "2026-12-11T11:12:07.950000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Actually if it's global and we pick peers randomly then it's the same as today if we keep the same number of peers we forward",
+      "createdAt": "2026-12-11T11:16:57.828000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": ">  just one but propagate to more as if you were propagating in each subnet\nI guess I don't really see why we would need to mimick the \"subscribe to all subnets\" behavior if we went with a single subnet, there's going to be plenty of time for attestation propagation now that there's no aggregation. In principle forwarding each attestation to 8 different peers (mimicking the different subnet behavior) is better because it immediately spreads out the load, but I am not sure this would make much of a difference given that there is no source bottleneck (attestations come from different sources already)?",
+      "createdAt": "2026-12-11T11:28:13.419000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I would imagine it works just fine with single subnet and `D=8` or maybe even less",
+      "createdAt": "2026-12-11T11:28:49.706000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We most likely want less than 8, the graph becomes much larger now right? So most likely with much less than 8 we're still at less than 3 of diameter. I guess we need to simulate this but I'd expect less than 8 to be the optimal number with and without subnets",
+      "createdAt": "2026-12-11T11:39:03.434000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "That 8 number was chosen without taking into account the large nature of these new objects",
+      "createdAt": "2026-12-11T11:39:32.775000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "one advantage of having multiple subnets could be the path diversity that we introduce. I.e. with one large gossipsub subnet each peer propagates the attestations to ~8 other peers. With 64 small subnets mesh could be smaller for each subnet (say 3). And for each subnet the peer potentially might have different peer set in its meshes totaling to 64 x <mesh size> for the actual peer to whom we propagate. I wouldn't be surprised if with 64 smaller subnets propagation will be actually faster (worth simulating).\n\nBut more gossipsub subnets is just uglier design IMO. If one subnet is good enough maybe we should just go with it.",
+      "createdAt": "2026-12-11T11:50:26.475000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I don't think you get path diversity and you get the opposite right? Intead of one large random graph you have many smaller ones",
+      "createdAt": "2026-12-11T12:04:08.491000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It should have much less paths",
+      "createdAt": "2026-12-11T12:04:15.249000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If everyone subscribed to every smaller subnet then from individual peer perspective it sends less messages per each link, but it has more of such links unless every subnet ends up having the same mesh peers which is unlikely.\n\nBut worth checking the hypothesis",
+      "createdAt": "2026-12-11T12:09:47.743000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "are we assuming also changing the subnet mapping? with the current mapping, 128 or 256 attesters gives us 1 or 2 committees per slot",
+      "createdAt": "2026-12-11T12:12:43.057000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "sukunrt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Its tricky to change the forward count just for one topic. We can do this but i dont think any impl supports this out of the box. So if it works with D=8 we should just use it. \n\nOn multiple subnets that might not be as nice because each individual attestation will be forwarded later as home nodes will have D * num_att forwards in parallel.",
+      "createdAt": "2026-12-11T13:04:06.567000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "now I'm not sure I want to work out the I* counterpart to https://github.com/ethereum/consensus-specs/pull/5987 on orbit or PQ-Gasper,  what's there already should give some idea of the sort of treatment that I* needs to do, I'll wait for a decision on this issue before working it",
+      "createdAt": "2026-12-11T15:59:51.939000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "did you upstream the pq-orbit branch <@520034910149410861> so that I do something useful and I review it?",
+      "createdAt": "2026-12-11T16:00:38.475000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think it would be valuable to have the I* part spec'd out before the decision.",
+      "createdAt": "2026-12-11T16:00:55.024000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Feel free to make a PR to pq-gasper.",
+      "createdAt": "2026-12-11T16:01:04.744000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We might not merge it, but it should tell us about it's complexity.",
+      "createdAt": "2026-12-11T16:01:30.871000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "nah, will, review Francesco's part, seems like a better investment of my time which I don't have much",
+      "createdAt": "2026-12-11T16:01:38.279000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ahh it's still on the ethlabs repo it seems",
+      "createdAt": "2026-12-11T16:02:08.470000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "No it's not.",
+      "createdAt": "2026-12-11T16:02:15.149000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ahh  not found ithttps://github.com/ethereum/consensus-specs/tree/pq-orbit",
+      "createdAt": "2026-12-11T16:02:23.378000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Btw not sure if y'all noticed, but the pq-orbit EIP was assigned to EIP-8558.",
+      "createdAt": "2026-12-11T16:04:03.241000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think we should come up with a better name than \"Post-Quantum Consensus Without Aggregation\" 😅",
+      "createdAt": "2026-12-11T16:04:26.096000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Maybe something with \"Orbit\" in the name.",
+      "createdAt": "2026-12-11T16:05:00.316000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "A nit, but I would prefer the `XMSSSignatures` to be a list of vectors rather than flattened. It has zero overhead and makes the caller receive a native object simpler instead of having to manually interpret it",
+      "createdAt": "2026-12-11T16:10:24.499000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "~~`ValidatorPreregistrationRequests` I do not think we want this in I*? would you want to allow weird BLS validators to stay and allow them to register after the fork? I would remove the requests entirely from the block.~~ Forget about this, I just realized this is the Lido thing, not the PQ regs",
+      "createdAt": "2026-12-11T16:11:51.974000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Same for the builder",
+      "createdAt": "2026-12-11T16:12:11.040000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Note to self and other implementers making`TIMELY_SOURCE_WEIGHT` and the such be fork dependent may come back at us and bite us horribly! at least we are in the \"happy\"  situation that attestations for a block in H cannot be included in blocks in I so that family of edge cases is gone. But still this is something completely new.",
+      "createdAt": "2026-12-11T16:15:32.523000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Nice one on ` at the position of the epoch modulo ATTESTING_SET_EPOCHS`, we should've done the same with other lookahead/behinds! 🤦‍♂️ . I'm live reviewing, this should be much better on a PR on github 🙂",
+      "createdAt": "2026-12-11T16:18:55.559000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "`apply_parent_execution_payload` will be a nightmare at the first block in the fork",
+      "createdAt": "2026-12-11T16:24:10.427000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "because all signatures and objects will be BLS and the current block being processed will be XMSS",
+      "createdAt": "2026-12-11T16:24:33.530000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "in particular we would have already ditched all validators/pubkeys, etc.. I think this leaks into the specs because of this. Like the `BuilderDepositRequests` objects being defined here still have BLS keyus",
+      "createdAt": "2026-12-11T16:25:10.997000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yeah I think those requests types need to be changed to XMSS",
+      "createdAt": "2026-12-11T16:26:26.074000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This reminds me. We'll need to keep the PQ registration requests in `ExecutionRequests` until J* due to complexities. I [fixed this](https://github.com/ethereum/consensus-specs/commit/0ee8a0e2f0025047b0874dc333d20f95f58a6f15) in pq-gasper last week. But they will not be processed after the PQ fork of course.",
+      "createdAt": "2026-12-11T16:42:08.872000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "9f09c5d740e4fb07f952507743e544f3b17412a410aa635d73ef29183ec0e628"
+        }
+      ]
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This would be the first time we're removing an execution request type. Unforeseen issues.",
+      "createdAt": "2026-12-11T16:43:55.290000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I don't know how the spec will solve the parent payload issue",
+      "createdAt": "2026-12-11T16:46:02.005000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So I really would like to see this. Storing the requests in Hegota is easy/simple. Processing them in the PQ fork is where the complexity is & that's where the edge cases will be. Maybe <@520034910149410861> can work on this if you don't have time?",
+      "createdAt": "2026-12-11T16:52:14.628000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It would be tough to truly evaluate it without that part.",
+      "createdAt": "2026-12-11T16:52:45.290000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You have guarantee of no loops and the only thing to add is the check that the target has a self delegation to honor a consolidation",
+      "createdAt": "2026-12-11T16:54:18.104000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'll write a minimal one",
+      "createdAt": "2026-12-11T16:54:43.192000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Just md changes on top of Francesco's",
+      "createdAt": "2026-12-11T16:54:59.886000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Sounds good. Thank you 🙏",
+      "createdAt": "2026-12-11T16:55:53.523000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@520034910149410861> a question for you: if we are fine consuming consolidations at the fork, we should be fine also consuming the entire consolidation queue coming from usual execution requests correct?",
+      "createdAt": "2026-12-11T16:59:28.399000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah that would be fine, but why? Doesn't it just complicate things? Or do you mean if we don't do the consolidation through pq registration route, and instead just drain the whole consolidation queue at the fork and have that be the route?",
+      "createdAt": "2026-12-11T17:12:48.867000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I can, yeah",
+      "createdAt": "2026-12-11T17:13:28.004000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "nah I mean if there are weird edge cases where validators have both consolidations in the EL queue and in the PQ queue at the same time, draining them all in the fork is simpler, but I think I have a design where this situation can be avoided at Heze",
+      "createdAt": "2026-12-11T17:32:25.787000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> A nit, but I would prefer the XMSSSignatures to be a list of vectors rather than flattened. It has zero overhead and makes the caller receive a native object simpler instead of having to manually interpret it\nreplacing it",
+      "createdAt": "2026-12-11T17:43:36.685000+00:00",
+      "attachments": []
+    }
+  ]
+}

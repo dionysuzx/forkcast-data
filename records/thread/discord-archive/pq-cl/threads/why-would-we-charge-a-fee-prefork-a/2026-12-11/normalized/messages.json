@@ -1,0 +1,970 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/why would we charge a fee (prefork_ a",
+  "date": "2026-12-11",
+  "messageCount": 199,
+  "sourceHash": "9436c6bb94ef1b311163a5201b4adba721848f70b9770cb2a2e7f7de6ef529f0",
+  "searchText": "Seems like most favor to keep the prereg contract simple (no consolidation, no custom sweep). I do agree with potuz that this would be a unique opportunity to get all validators to do something and might thus be worth considering. The main complexity from it lies on the CL (and seems to be understood?). Regarding deposits, I feel like reusing the current deposit contract is a bit of a hack: we couldn't do proof of possession (would need to put a contract in between caller and today's deposit contract), which is cheap and should be done (similar to preregs), and we don't have the frontrunning protection. Instead, I'd prefer doing a new contract for it. I checked out the old contract and we could have it revert early on (reject deposits) by setting the deposit count to the max, so noone would lose money when we stop accepting those deposit_v1 requests on the CL. <@427491045308235776> create a pr that removed the variable fee and goes for constant fee pre and post fork here: https://github.com/ethereum/EIPs/pull/12906 I think it would be good to add an adversarial analysis to this EIP to give context and help us reach consensus on the decision. Effectively what you already did but maybe put it in the EIP? wdyt? yeah good idea, let me do a follow up commit with that https://github.com/nerolation/EIPs/blob/f7bab7555b5a505a883a102089d7aedeef267cfa/assets/eip-8483/adversarial-analysis.md cc <@402080271563751435> Actually, custom sweep and consolidations on the fork will not be that hard. We already did a big pre-work on custom sweep here - https://eips.ethereum.org/EIPS/eip-8148. If you remove the past about changing it for now, the changes are minimal and were already tested by Prysm. See specs here https://github.com/ethereum/consensus-specs/blob/master/specs/_features/eip8148/beacon-chain.md Consolidations are already in the spec. I feel like we will never have a better chance to solve this 0x0X issue. Configurability of the custom sweep can be added in a later fork <@755590043632140352> , adding a consolidation target + custom sweep threshold would make the tx 35% more expensive (bc that's two new storage slots written and those are costly). At 200m gas limit, we could then only 145 per block instead of 204. Feels fine to me. Also, this is only if the two fields are actually used. Otherwise, we stay at 204. I'm only talking about the EL contract complexity here. The actual work / logic must be on the CL, which feel a bit like a hack (at least for the consolidations), but not unacceptable I'd say. These can't be packed better? I'm surprised of the impact given that the contract already takes a lot of bytes. For example I would have expected that the move from 32 bytes to 36 for the PQ data keys already pushes two extra slots Anyway I think these fields are a no brainer to add nonetheless to deal with maxEB the problem is not the calldata (e.g. the signature is just dropped) but the state writes. The protocol needs to keep them in state until dequeued. I agree that we should do the field. I wouldn't expect many to use one or even both, and then there can be less storage writes, making it cheaper. yes but what I am saying is that the contract should have already absorbed this cost perhaps because of the extra 4 bytes added by the pqdata? at any rate, this cost is marginal vs having to send an entire new transaction to a separate contract to set the sweep and even a third call to do the consolidation. Which we want to force all three features in this forced tx that every validator has to send so it doesn't really matter if it gets more expensive, just lower the fixed fee yes, we agree. Let's then wait for <@774033563732541451> to review the above pr + create a follow up adding the 2 fields for consolidation pubkey + custom sweep threshold. If the CL decides to not use them, fine, but this way we ensure compatibility, and most likely we'll use them anyway. Thank <@792404665068158998> I'll look at the PR soon. Reg `custom_sweep` -- why do we need this? I don't think this is necessary for pq-orbit right? Sounds more like trying to do 8148 in 8483 Am I missing something <@755590043632140352> ? Whoever things `custom_sweep` makes sense to add, should be agree 8148+MaxEB increase must also happen, no? If so, why bloat 8483 with all this? yes this is the key point to be able to raise max EB this is the reason I am pushing for this, I'll be opening the CL counterpart to this change today so that you see the format I suspect the EL request should have We can just include 8148 in Heze 8148 does not need to happen and we avoid all its complications in Heze Tho it will be less sexy it's just the addition of these two fields in the contract vs all of the machinery of 8148 delaying Heze We need at least some part of it but most importantly, I do not want to trust and have to rely on node operators sending another txs or message, here they are *forced* to send a pq reg and thus I can force them to act I'm ok to split 8148 into two. Essential stuff goes to 8483 (storing threshold, using it, and setting it on deposit), the rest (changing threshold) goes separately in the post I* fork <@755590043632140352> in your proposal in the other thread you also talk about moving 0x01 to 0x02 automatically. why is that needed too? Feels risky to me to do some auto-0x02 on validators that didn't opt-in since might break some contracts that rely on CL beacon_root proofs about them, no? I think we're bundling in 8483 a ton of things out of nowhere to be honest. Also, your design from yesterday seems quite hacky reg asing for pq_data even if you only want to do consolidation and not pq registration. If we want to do faster consolidation maybe it is better to come back to the prefix-style and avoid the signature, so things are at least cleaner (plus avoid the new slots bump from bloated data). This will be a choice. If you are ready, you go PQ. If not, you not I bet Rocket Pool will be able to support it. Since 0x01 will only change WCs but keep the 32 ETH limit for now What has the custom_sweep feature has to do with being PQ ready? It is needed to raise MAX_EB in a reasonable way And avoid migration \"Reasonable\" in which sense? We can do 8148 later no? Without raising MAX_EB Orbit will struggle Configuration part yes Raisin MaxEB is independently of custom_sweep custom_sweep is the best way so far to deal with it At least to my knowleadge We are not saying that full 8148 should be implemented `custom_sweep` is a dirty way to do 8148. Why not have the right discussion about 8148 for H* or whatever? Only simple part on CL This is not needed but the point is that 0x01 becomes irrelevant if you can be 0x02 with 32 ETH sweep The rest we can deliver later or never deliver What if some 0x01 validator is related to some EL contract relying on beacon_root proofs? You will break those, no? Only if they check WCs in full Do you think they aren't already broken? But this is an easy upgrade IMO I don't know. But my take this can't be \"I believe\" something. I don't know the impact. <@376562530463776787> can you chime in? By definition they are broken if we change the root I mean changing withdrawal_credential bytes to be 0x02 without them opting in. But anyway I don't care much if people push back on this. It's stupid to keep the separation and ugly in the spec, but it's not a must have so I don't care. The rest I do: we need the fields in the contract You can keep the same withrawal creds, just remove the whole concept in the beacon chain > The rest I do: we need the fields in the contract Which are the minimal fields you consider _necessary_ for PQ? The consolidation part, I can agree sounds useful to help pq-orbit. The line that seems blurry to me is the custom_sweep + automatic 0x01->0x02 migration, etcs. MixBytes research on 4788 and 7688 (https://mixbytes.io/blog/eip-7688-to-be-or-not-to-be) shows there are not that many protocols that rely on 4788. Mainly Lido, RP, and Eigen. All should be able to update Cool, but we can't make that call here based on an article. If something new in an urgent new system contract has breaking changes, someone must go to ACD and justify that is correct. We're trying to deploy this thing before H*, thus why I want to understand what is the _minimal_ thing to be PQ ready with the least friction as possible. The thing is that you don't need to be married with all of the data you accept. If the later decision if not to use threshold, we can just ignore it on CL But we can't use the data that is not in the contract 8483 must be frozen by the time we deploy it to mainnet. there is no \"we'll see later if these fields will be used or not in CL\", no? If we want to freeze 8483 we will not have a contract in Jan So the process has to be broken a bit because of the urgency <@755590043632140352> right? Cool, but I'm not making that call in a discord thread ser :) This must be explained in at a miniimum breakout call or ACD. Custom sweep is necessary for Max EB, the automatic switch is completely irrelevant for the contract Necessary for whom? Why we can't do 8148 later? No, we want to freeze the format right now To increase max EB Why we can't increase maxEB and don't add new sweep config? Why is that necessary to be PQ? We really need to have less threads in this server Because then you're forcing existing validators to change their current sweep and this breaks pools You just can't monocratically change the max EB We can't just increase MAX_EB because it will break a lot more stuff It's not necessary for PQ Gasper but it is for orbit Increasing maxEB is an ask for pq-orbit viability, no? Right Yes One question: what is the situation if MaxEB is a big number, and someone custom_sweeps to a low number. Would this be a problem for I* first sweep reg security? Nope What do you mean low number in this scenario? 2048 is low or big? I mean MaxEB being 4096 (say, as an example) and `custom_sweep` being 32 in the 8483 request. What will happen when I* activates? I mean for someone alreayd having 2048 staked. What will that `custom_sweep = 32` produce in I*? (cc <@592004585506340885> <@363800010518822915> ) No the custom sweep can only be higher than the balance But this is irrelevant for the contract This is what I need to deal with in the CL counterpart <@755590043632140352>, what if we add these consolidation and sweep fields, and leave out the automatic 0x01->0x02 merging? Sorry I'm keeping making questions; but the more we change 8483 the higher chance something contentious might appear last minute and we put at risk PQ stuff. 8483 isn't only the system contract, but CL rules. (I know I'm mostly working on the EL system contract, but I can do that changes easily -- I'm more playing devils advocate for the CL stuff but honestly I believe more CL people should chime in) The 0x01 to 0x02 automatic merge is completely irrelevant to this whole discussion. I don't know why I brought it. Let's worry about the Heze fork for now which is urgent to freeze. I don't see why this issue with 0x01 play any role in this discussion It doesn't appear neither in the contract nor in the Heze handling Cool, okay. Yeah please let's leave any extra tunning not critical out of discussions since is just another thing I assume was introduced for some PQ critical reason. This will be discussed, and is, in PQ orbit Less relevant for PQ Gasper But I want to stress, the contract API needs to be frozen right now I have another pr to provide a heads up to el clients in the security considerations to update their invalide bal heuristic: https://github.com/ethereum/EIPs/pull/12910 cc <@199561711278227457> Wrong thread this is for the prereg contract eip I think is the right thread 😅 Oh this is how the contract affects bal? Crap I hate this place potuz reported me already in the meantime dequeuing adds things to the bal yeah, and the tricky thing with system contracts is that no one pays for it - but at least their max amount is lim",
+  "excerpts": [
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Seems like most favor to keep the prereg contract simple (no consolidation, no custom sweep). \nI do agree with potuz that this would be a unique opportunity to get all validators to do something and might thus be worth considering. The main complexity from it lies on the CL (and seems to be understood?).\nRegarding deposits, I feel like reusing the current deposit contract is a bit of a hack: we couldn't do proof of possession (would need to put a contract in between caller and today's deposit contract), which is cheap and should be done (similar to preregs), and we don't have the frontrunning protection.\nInstead, I'd prefer doing a new contract for it.\nI checked out the old contract and we could have it revert early on (reject deposits) by setting the deposit count to the max, so noone would lose money when we stop accepting those deposit_v1 requests on the CL.\n\n<@427491045308235776>",
+      "createdAt": "2026-12-11T07:33:28.494000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "create a pr that removed the variable fee and goes for constant fee pre and post fork here:\nhttps://github.com/ethereum/EIPs/pull/12906",
+      "createdAt": "2026-12-11T07:35:33.531000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think it would be good to add an adversarial analysis to this EIP to give context and help us reach consensus on the decision. Effectively what you already did but maybe put it in the EIP? wdyt?",
+      "createdAt": "2026-12-11T07:37:51.166000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah good idea, let me do a follow up commit with that",
+      "createdAt": "2026-12-11T07:46:42.050000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "https://github.com/nerolation/EIPs/blob/f7bab7555b5a505a883a102089d7aedeef267cfa/assets/eip-8483/adversarial-analysis.md\ncc <@402080271563751435>",
+      "createdAt": "2026-12-11T07:56:11.768000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Actually, custom sweep and consolidations on the fork will not be that hard. We already did a big pre-work on custom sweep here - https://eips.ethereum.org/EIPS/eip-8148. If you remove the past about changing it for now, the changes are minimal and were already tested by Prysm. See specs here https://github.com/ethereum/consensus-specs/blob/master/specs/_features/eip8148/beacon-chain.md\n\nConsolidations are already in the spec.\n\nI feel like we will never have a better chance to solve this 0x0X issue. Configurability of the custom sweep can be added in a later fork",
+      "createdAt": "2026-12-11T08:37:01.821000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> , adding a consolidation target + custom sweep threshold would make the tx 35% more expensive (bc that's two new storage slots written and those are costly). \nAt 200m gas limit, we could then only 145 per block instead of 204.\nFeels fine to me.\nAlso, this is only if the two fields are actually used. Otherwise, we stay at 204.",
+      "createdAt": "2026-12-11T08:39:24.454000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm only talking about the EL contract complexity here. The actual work / logic must be on the CL, which feel a bit like a hack (at least for the consolidations), but not unacceptable I'd say.",
+      "createdAt": "2026-12-11T08:41:07.445000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "These can't be packed better? I'm surprised of the impact given that the contract already takes a lot of bytes. For example I would have expected that the move from 32 bytes to 36 for the PQ data keys already pushes two extra slots",
+      "createdAt": "2026-12-11T09:27:41.169000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Anyway I think these fields are a no brainer to add nonetheless to deal with maxEB",
+      "createdAt": "2026-12-11T09:30:54.819000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "the problem is not the calldata (e.g. the signature is just dropped) but the state writes. The protocol needs to keep them in state until dequeued.",
+      "createdAt": "2026-12-11T09:41:33.527000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I agree that we should do the field. I wouldn't expect many to use one or even both, and then there can be less storage writes, making it cheaper.",
+      "createdAt": "2026-12-11T09:42:10.475000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes but what I am saying is that the contract should have already absorbed this cost perhaps because of the extra 4 bytes added by the pqdata?",
+      "createdAt": "2026-12-11T10:09:09.564000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "at any rate, this cost is marginal vs having to send an entire new transaction to a separate contract to set the sweep and even a third call to do the consolidation.",
+      "createdAt": "2026-12-11T10:09:42.710000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Which we want to force all three features in this forced tx that every validator has to send",
+      "createdAt": "2026-12-11T10:09:55.538000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "so it doesn't really matter if it gets more expensive, just lower the fixed fee",
+      "createdAt": "2026-12-11T10:10:14.519000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, we agree. Let's then wait for <@774033563732541451> to review the above pr + create a follow up adding the 2 fields for consolidation pubkey + custom sweep threshold. If the CL decides to not use them, fine, but this way we ensure compatibility, and most likely we'll use them anyway.",
+      "createdAt": "2026-12-11T10:33:22.802000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Thank <@792404665068158998> I'll look at the PR soon.",
+      "createdAt": "2026-12-11T10:40:24.301000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Reg `custom_sweep` -- why do we need this? I don't think this is necessary for pq-orbit right?",
+      "createdAt": "2026-12-11T10:40:44.550000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Sounds more like trying to do 8148 in 8483",
+      "createdAt": "2026-12-11T10:41:33.727000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Am I missing something <@755590043632140352> ?",
+      "createdAt": "2026-12-11T10:41:41.038000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Whoever things `custom_sweep` makes sense to add, should be agree 8148+MaxEB increase must also happen, no? If so, why bloat 8483 with all this?",
+      "createdAt": "2026-12-11T10:44:51.451000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes this is the key point to be able to raise max EB",
+      "createdAt": "2026-12-11T10:50:32.005000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this is the reason I am pushing for this, I'll be opening the CL counterpart to this change today so that you see the format I suspect the EL request should have",
+      "createdAt": "2026-12-11T10:51:00.888000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We can just include 8148 in Heze",
+      "createdAt": "2026-12-11T10:51:15.637000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "8148 does not need to happen and we avoid all its complications in Heze",
+      "createdAt": "2026-12-11T10:51:25.261000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Tho it will be less sexy",
+      "createdAt": "2026-12-11T10:51:28.431000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "it's just the addition of these two fields in the contract vs all of the machinery of 8148 delaying Heze",
+      "createdAt": "2026-12-11T10:51:47.072000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We need at least some part of it",
+      "createdAt": "2026-12-11T10:51:53.050000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "but most importantly, I do not want to trust and have to rely on node operators sending another txs or message, here they are *forced* to send a pq reg and thus I can force them to act",
+      "createdAt": "2026-12-11T10:52:30.572000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm ok to split 8148 into two. Essential stuff goes to 8483 (storing threshold, using it, and setting it on deposit), the rest (changing threshold) goes separately in the post I* fork",
+      "createdAt": "2026-12-11T10:53:15.201000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> in your proposal in the other thread you also talk about moving 0x01 to 0x02 automatically. why is that needed too?",
+      "createdAt": "2026-12-11T10:53:40.245000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Feels risky to me to do some auto-0x02 on validators that didn't opt-in since might break some contracts that rely on CL beacon_root proofs about them, no?",
+      "createdAt": "2026-12-11T10:54:37.009000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think we're bundling in 8483 a ton of things out of nowhere to be honest.",
+      "createdAt": "2026-12-11T10:55:01.346000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Also, your design from yesterday seems quite hacky reg asing for pq_data even if you only want to do consolidation and not pq registration.\nIf we want to do faster consolidation maybe it is better to come back to the prefix-style and avoid the signature, so things are at least cleaner (plus avoid the new slots bump from bloated data).",
+      "createdAt": "2026-12-11T10:58:26.138000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This will be a choice. If you are ready, you go PQ. If not, you not",
+      "createdAt": "2026-12-11T10:58:49.457000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I bet Rocket Pool will be able to support it. Since 0x01 will only change WCs but keep the 32 ETH limit for now",
+      "createdAt": "2026-12-11T10:59:33.176000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What has the custom_sweep feature has to do with being PQ ready?",
+      "createdAt": "2026-12-11T10:59:47.113000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It is needed to raise MAX_EB in a reasonable way",
+      "createdAt": "2026-12-11T11:00:26.907000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And avoid migration",
+      "createdAt": "2026-12-11T11:00:34.540000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "\"Reasonable\" in which sense?",
+      "createdAt": "2026-12-11T11:00:40.441000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We can do 8148 later no?",
+      "createdAt": "2026-12-11T11:00:48.253000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Without raising MAX_EB Orbit will struggle",
+      "createdAt": "2026-12-11T11:00:53.519000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Configuration part yes",
+      "createdAt": "2026-12-11T11:01:04.553000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Raisin MaxEB is independently of custom_sweep",
+      "createdAt": "2026-12-11T11:01:05.439000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "custom_sweep is the best way so far to deal with it",
+      "createdAt": "2026-12-11T11:01:30.368000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "At least to my knowleadge",
+      "createdAt": "2026-12-11T11:01:40.162000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We are not saying that full 8148 should be implemented",
+      "createdAt": "2026-12-11T11:01:55.225000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "`custom_sweep` is a dirty way to do 8148. Why not have the right discussion about 8148 for H* or whatever?",
+      "createdAt": "2026-12-11T11:02:03.695000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Only simple part on CL",
+      "createdAt": "2026-12-11T11:02:21.269000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is not needed but the point is that 0x01 becomes irrelevant if you can be 0x02 with 32 ETH sweep",
+      "createdAt": "2026-12-11T11:02:28.664000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The rest we can deliver later or never deliver",
+      "createdAt": "2026-12-11T11:02:39.923000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What if some 0x01 validator is related to some EL contract relying on beacon_root proofs?",
+      "createdAt": "2026-12-11T11:02:53.706000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You will break those, no?",
+      "createdAt": "2026-12-11T11:02:57.286000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Only if they check WCs in full",
+      "createdAt": "2026-12-11T11:03:09.226000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Do you think they aren't already broken?",
+      "createdAt": "2026-12-11T11:03:14.450000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But this is an easy upgrade IMO",
+      "createdAt": "2026-12-11T11:03:17.579000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I don't know. But my take this can't be \"I believe\" something. I don't know the impact.",
+      "createdAt": "2026-12-11T11:03:55.196000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@376562530463776787> can you chime in?",
+      "createdAt": "2026-12-11T11:04:01.487000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "By definition they are broken if we change the root",
+      "createdAt": "2026-12-11T11:04:13.823000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I mean changing withdrawal_credential bytes to be 0x02 without them opting in.",
+      "createdAt": "2026-12-11T11:04:36.546000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But anyway I don't care much if people push back on this. It's stupid to keep the separation and ugly in the spec, but it's not a must have so I don't care. The rest I do: we need the fields in the contract",
+      "createdAt": "2026-12-11T11:05:31.184000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You can keep the same withrawal creds, just remove the whole concept in the beacon chain",
+      "createdAt": "2026-12-11T11:06:20.047000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> The rest I do: we need the fields in the contract\nWhich are the minimal fields you consider _necessary_ for PQ?",
+      "createdAt": "2026-12-11T11:07:18.510000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The consolidation part, I can agree sounds useful to help pq-orbit. The line that seems blurry to me is the custom_sweep + automatic 0x01->0x02 migration, etcs.",
+      "createdAt": "2026-12-11T11:08:22.174000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "MixBytes research on 4788 and 7688 (https://mixbytes.io/blog/eip-7688-to-be-or-not-to-be) shows there are not that many protocols that rely on 4788. Mainly Lido, RP, and Eigen. All should be able to update",
+      "createdAt": "2026-12-11T11:12:25.090000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Cool, but we can't make that call here based on an article. If something new in an urgent new system contract has breaking changes, someone must go to ACD and justify that is correct.",
+      "createdAt": "2026-12-11T11:13:59.275000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We're trying to deploy this thing before H*, thus why I want to understand what is the _minimal_ thing to be PQ ready with the least friction as possible.",
+      "createdAt": "2026-12-11T11:14:27.484000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The thing is that you don't need to be married with all of the data you accept. If the later decision if not to use threshold, we can just ignore it on CL",
+      "createdAt": "2026-12-11T11:15:47.527000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But we can't use the data that is not in the contract",
+      "createdAt": "2026-12-11T11:16:11.950000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "8483 must be frozen by the time we deploy it to mainnet. there is no \"we'll see later if these fields will be used or not in CL\", no?",
+      "createdAt": "2026-12-11T11:16:53.547000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If we want to freeze 8483 we will not have a contract in Jan",
+      "createdAt": "2026-12-11T11:17:43.688000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So the process has to be broken a bit because of the urgency",
+      "createdAt": "2026-12-11T11:18:07.402000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> right?",
+      "createdAt": "2026-12-11T11:18:22.125000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Cool, but I'm not making that call in a discord thread ser :) This must be explained in at a miniimum breakout call or ACD.",
+      "createdAt": "2026-12-11T11:18:34.360000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Custom sweep is necessary for Max EB, the automatic switch is completely irrelevant for the contract",
+      "createdAt": "2026-12-11T11:19:01.390000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Necessary for whom?",
+      "createdAt": "2026-12-11T11:19:14.717000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why we can't do 8148 later?",
+      "createdAt": "2026-12-11T11:19:21.023000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "No, we want to freeze the format right now",
+      "createdAt": "2026-12-11T11:19:26.437000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "To increase max EB",
+      "createdAt": "2026-12-11T11:19:37.385000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why we can't increase maxEB and don't add new sweep config?",
+      "createdAt": "2026-12-11T11:19:59.302000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why is that necessary to be PQ?",
+      "createdAt": "2026-12-11T11:20:03.553000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We really need to have less threads in this server",
+      "createdAt": "2026-12-11T11:20:04.727000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Because then you're forcing existing validators to change their current sweep and this breaks pools",
+      "createdAt": "2026-12-11T11:20:48.039000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You just can't monocratically change the max EB",
+      "createdAt": "2026-12-11T11:21:18.596000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We can't just increase MAX_EB because it will break a lot more stuff",
+      "createdAt": "2026-12-11T11:21:25.924000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It's not necessary for PQ Gasper but it is for orbit",
+      "createdAt": "2026-12-11T11:22:05.504000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Increasing maxEB is an ask for pq-orbit viability, no?",
+      "createdAt": "2026-12-11T11:26:27.418000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Right",
+      "createdAt": "2026-12-11T11:26:44.225000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes",
+      "createdAt": "2026-12-11T11:26:48.977000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "One question: what is the situation if MaxEB is a big number, and someone custom_sweeps to a low number. Would this be a problem for I* first sweep reg security?",
+      "createdAt": "2026-12-11T11:30:20.688000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Nope",
+      "createdAt": "2026-12-11T11:31:15.318000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "gkoumout",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What do you mean low number in this scenario? 2048 is low or big?",
+      "createdAt": "2026-12-11T11:31:24.250000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I mean MaxEB being 4096 (say, as an example) and `custom_sweep` being 32 in the 8483 request.",
+      "createdAt": "2026-12-11T11:32:19.387000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What will happen when I* activates?",
+      "createdAt": "2026-12-11T11:33:17.867000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I mean for someone alreayd having 2048 staked. What will that `custom_sweep = 32` produce in I*?",
+      "createdAt": "2026-12-11T11:33:54.656000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(cc <@592004585506340885> <@363800010518822915> )",
+      "createdAt": "2026-12-11T11:38:16+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "No the custom sweep can only be higher than the balance",
+      "createdAt": "2026-12-11T11:40:17.840000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But this is irrelevant for the contract",
+      "createdAt": "2026-12-11T11:40:26.641000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is what I need to deal with in the CL counterpart",
+      "createdAt": "2026-12-11T11:40:39.061000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352>, what if we add these consolidation and sweep fields, and leave out the automatic 0x01->0x02 merging?\nSorry I'm keeping making questions; but the more we change 8483 the higher chance something contentious might appear last minute and we put at risk PQ stuff. 8483 isn't only the system contract, but CL rules.\n(I know I'm mostly working on the EL system contract, but I can do that changes easily -- I'm more playing devils advocate for the CL stuff but honestly I believe more CL people should chime in)",
+      "createdAt": "2026-12-11T11:48:20.232000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The 0x01 to 0x02 automatic merge is completely irrelevant to this whole discussion. I don't know why I brought it. Let's worry about the Heze fork for now which is urgent to freeze. I don't see why this issue with 0x01 play any role in this discussion",
+      "createdAt": "2026-12-11T11:56:13.897000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It doesn't appear neither in the contract nor in the Heze handling",
+      "createdAt": "2026-12-11T11:56:44.393000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Cool, okay. Yeah please let's leave any extra tunning not critical out of discussions since is just another thing I assume was introduced for some PQ critical reason.",
+      "createdAt": "2026-12-11T11:57:35.295000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This will be discussed, and is, in PQ orbit",
+      "createdAt": "2026-12-11T11:58:45.595000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Less relevant for PQ Gasper",
+      "createdAt": "2026-12-11T11:58:53.361000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But I want to stress, the contract API needs to be frozen right now",
+      "createdAt": "2026-12-11T11:59:14.704000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I have another pr to provide a heads up to el clients in the security considerations to update their invalide bal heuristic:\nhttps://github.com/ethereum/EIPs/pull/12910\n\ncc <@199561711278227457>",
+      "createdAt": "2026-12-11T11:59:15.593000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Wrong thread",
+      "createdAt": "2026-12-11T11:59:34.846000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this is for the prereg contract eip",
+      "createdAt": "2026-12-11T12:00:03.280000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think is the right thread 😅",
+      "createdAt": "2026-12-11T12:00:07.892000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Oh this is how the contract affects bal?",
+      "createdAt": "2026-12-11T12:00:34.907000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Crap I hate this place",
+      "createdAt": "2026-12-11T12:00:44.556000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "potuz reported me already in the meantime",
+      "createdAt": "2026-12-11T12:00:44.598000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "dequeuing adds things to the bal",
+      "createdAt": "2026-12-11T12:00:51.412000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah, and the tricky thing with system contracts is that no one pays for it - but at least their max amount is limited, and for pq prereg, it's even finite.",
+      "createdAt": "2026-12-11T12:01:48.232000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Wait then in that PR if we go with adding these fields",
+      "createdAt": "2026-12-11T12:02:43.661000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think if we add the consolidation and custom_sweep, we switch from 5 to 6 new slots in the queue item. so costs change and bloats a bit more the bal",
+      "createdAt": "2026-12-11T12:03:16.670000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Reg costs, I guess can be balanced with the fixed-fee value.",
+      "createdAt": "2026-12-11T12:04:29.772000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "from 5 to 7 right?",
+      "createdAt": "2026-12-11T12:04:34.695000+00:00",
+      "attachments": []
+    }
+  ]
+}
