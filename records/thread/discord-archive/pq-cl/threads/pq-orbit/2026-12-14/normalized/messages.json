@@ -1,0 +1,416 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/pq-orbit",
+  "date": "2026-12-14",
+  "messageCount": 50,
+  "sourceHash": "36f3e743a20898f14379fd8979e7be31bbf967f2e0076af7a496ca89d659e71b",
+  "searchText": "<@755590043632140352> in your consolidation approach, there is logic to make sure that the sweep threshold taken from registrations is not just blindly applied as is, so that the EB doesn't end up going lower than balance by more than 1 increment. A small gap is that this does not apply to unregistered validators that happen to have the threshold bytes already set (a pre-fork deposit that set the bytes). Those validators are anyway exited, but if the set threshold is < EB it ends up circumventing the 73 withdrawal delay. It's not such a big deal ofc, but perhaps we want to just apply this same exact logic to all threshold bytes? Concretely, set the threshold bytes from `registration.sweep_threshold` naively, and then go through *all* validators and apply this \"raise to EB\" logic, so that it applies no matter where the threshold bytes are from (registration or deposit) ```python def get_upgrade_max_effective_balance( pre: heze.BeaconState, registration: heze.ValidatorPQRegistration ) -> Gwei: \"\"\" Return the maximum effective balance for the validator of ``registration``: its sweep threshold, or the maximum it had when that is out of range, raised to its balance when more than one increment below it. \"\"\" index = registration.validator_index max_effective_balance = Gwei(registration.sweep_threshold) * EFFECTIVE_BALANCE_INCREMENT if ( max_effective_balance < MIN_ACTIVATION_BALANCE or max_effective_balance > MAX_EFFECTIVE_BALANCE_PQ ): max_effective_balance = heze.get_max_effective_balance(pre.validators[index]) balance = pre.balances[index] if max_effective_balance + EFFECTIVE_BALANCE_INCREMENT < balance: max_effective_balance = min( balance - balance % EFFECTIVE_BALANCE_INCREMENT, MAX_EFFECTIVE_BALANCE_PQ ) return max_effective_balance ``` Oh this is perhaps cause your branch assumes there's a way of setting the threshold in Heze? I worked under the assumption this didn't happen and we will only have such a deposit in I can't you always make a deposit that has those bytes set in the credential? heze ignores them but they are there This is the approach I mentioned https://github.com/ethlabs-org/consensus-specs/commit/e71834decf43fc22533a055d397cdb82bef0bb6c yeah, but I am assuming that we don't use that pattern. That was a hack from the Lido team because we weren't going to change the contract over them. Now we need an entire new deposit contract for I so I assumed we would do it properly then: this includes adding the custom sweep threshold and the withdrawal credential preregistration tracking. I asked <@402080271563751435> to look at the cost of the latter, but I assumed the former is a given. So my PR I think is consistent in this form of view, if we go tith 8148 on Heze of course then things will need to change, I just think that's a mistake that comes even with this tech debt threshold, given it now lives in unused WC bytes, can be processed by the current contract no problem What do you mean by \"we don't use that pattern\"? Someone can just make a deposit with that today, and then go around the withdrawal delay at the fork. It's weird but it's possible? (as in, regardless of whether it's a pattern we endorse) (again, it's not a huge deal, just avoids the withdrawal delay at the fork so maybe worth fixing) yes, I meant that I assumed that we were *not* doing 8148 in H* since it didn't make sense to me Without 8148 but with your mass consolidation PR, you can have the problem I mentioned above iiuc. I deposit a validator today with threshold bytes set in the credential, then at Izar your mass consolidation processing deals with threshold bytes set in `registrations`, but it does not deal with ones for unregistered validators. My unregistered validator ends up being exited but with a lower sweep threshold than its EB, and swept Maybe I am missing something 😄 no, the mass consolidation does not take anything from the withdrawal credentials it reads the custom threshold from the request itself and we never use the pattern of reading the withdrawal credentials. yes, but unregistered validators can still have those bytes already that's kinda irrelevant, unregistered validators are exited and new validators will send the custom sweep via the deposit contraxct yes, the only difference is that they would have their balance excess swept instead of having 73 days lockup that's all I am saying oh I didn't really look at your paths to exit indeed, I don't see why the withdrawal credentials bytes would be even used, so I'll look into your spec, but I believe it should be trivial to set all validators that aren't PQ registered just be exited and wait the 73 lockup From https://github.com/ethereum/consensus-specs/pull/5989/changes#diff-5200ecfde3ed12842edcb35cbb6936c72926fed7db405c8ed1ef5a376fae05caR198 ```python def process_validator_pq_registrations(pre: heze.BeaconState) -> None: ... for registration in get_validator_pq_registrations(pre): index = registration.validator_index validator = pre.validators[index] max_effective_balance = get_upgrade_max_effective_balance(pre, registration) if heze.has_eth1_withdrawal_credential(validator): validator.withdrawal_credentials = Bytes32( COMPOUNDING_WITHDRAWAL_PREFIX + validator.withdrawal_credentials[1:] ) ... ``` Just to confirm, we said in the call we don't want to convert everyone to 0x02, so this should be changed? Should we keep 0x01 unless your `registration.sweep_threshold` sets a higher threshold than 32 ETH, in which case we switch to 0x02? parallel discussion but yes agree https://discord.com/channels/595666850260713488/1575562021515305044/1582064640597426287 On RocketPool: I think it's better to continue this here. I added those paths cause - it is simpler on the spec, - it simplifies implementations, - we can get rid of the withdrawal credential prefix altogether (it does not even make sense to have it at all) - we can move to have a field which is 20 bytes in the new validator struct - We can add a \"version\" to the validator if we want to deal with such things, instead of the hack of the withdrawal credentials that is tech debt itself. - it is exactly the same behavior to be 0x02 than 0x01 + 32 sweep. However, people have argued that something \"may\" break by moving 0x01 to 0x02 forcibly. I don't have an answer to those statements, surely something may always break. But honestly the biggest consumers of these are pools and people that prove against the beacon state and those are utterly broken anyway by PQ if we don't add that change then yes, the path to fix it is to make them 0x02 automatically if the sweep is higher than 32 and keep them as 01 if the sweep is 32, but then we need to audit usage of the flag. From what I can tell them from agents looking at staking setups, RocketPool is the main one that breaks because of this. Perhaps we can see if they are able to deal with that change BTW stream compression of the GossipSub stream (for all the topics) with a context window large enough would easily handle this case. I believe adding stream Snappy would be much easier than introducing gossip protocol changes interesting, did we try to measure it in any simulation already? <@935504619554107392> for you guys is it fine for bytes 1-2 to be written to 2048 when a 0x02 validator doesn't specify a sweep threshold through registration? (rather than staying 0 bytes) Either way I think you'd need to deal with possibly different thresholds, because someone (else) could top-up the validators by 1 ETH and force a new threshold to be written. Is that fine overall? I'm very lost why are we still using the withdrawal credentials for the threshold? <@520034910149410861> ? Just add the sweep threshold to the damned validator structure as a field, we're already changing that structure and paying the price aren't we? remove entirely withdrawal credentials and make it \"fee recipient\" or \"eth1_address\" or whatever. This is from your branch 😄 ``` def set_max_effective_balance(validator: heze.Validator, max_effective_balance: Gwei) -> None: \"\"\" Store ``max_effective_balance`` in bytes 1 and 2 of the compounding withdrawal credentials of ``validator``. \"\"\" credentials = validator.withdrawal_credentials increments = Uint16(max_effective_balance // EFFECTIVE_BALANCE_INCREMENT) validator.withdrawal_credentials = Bytes32( credentials[:1] + uint_to_bytes(increments) + credentials[3:] ) ``` But sure, let's do that then that's because I just wanted the **minimal** change to your branch to make it simple to review And it took the logic from 8148, but we don't need to use it at all if we do it in I* we are changing the validator anyway so we can do things right since the beginning instead of keeping these hacks Makes sense However there's enough moving pieces with all this that I think it would make sense to just have the base pq-orbit spec without mass consolidations and maxeb increase to start, contrary to what I said in the call yeah we all were on that vibe already: let's test pq-orbit genesis right now, and lets worry about these things later, they don't even need to be argued about you (or I if you don't want to) can open a PR to fix these things immediately after the test shows it's viable <@520034910149410861> I'd like your input on this. <@586161934425128960> raised that the cost of some of the checks I added to get the proofs of safety are high. Concretely, we check when registering a PQ consolidation S->T that S is not the target of a pending consolidation. And conversely, when processing a consolidation request S->T we check that S is not the target of a PQ registration. If we remove these checks **no ETH double minting** happens, and no loss of funds happens. However, my proofs with regards to relations with Exits are affected. For example consider the following scenario Take X->S pending in the EL queue and S→T registered. If X-> S is still pending at the upgrade: 1. S is consolidated into T and exits, withdrawable at the upgrade epoch. 2. Later X's balance lands on the exited S. 3. The sweep pays it at once to S's withdrawal address. So the balance of X can be either exited at the fork (and paid to S's withdrawal address) or not exited at the fork and be on T's, depending on how the queue proceeds. Are we OK with these minutiae and we can remove these checks? From what I can tell, this seems fine One small thing: right now (at least the latest I have seen) e allow any registered target, even exited. We should require the target to be active I think, and skip the consolidation if not? So balance cannot be moved to an exited validator directly Otherwise I think the only other thing I am aware of is that someone's small top-up can cause a large consolidation to fail, if it was meant to get exactly to 8192",
+  "excerpts": [
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> in your consolidation approach, there is logic to make sure that the sweep threshold taken from registrations is not just blindly applied as is, so that the EB doesn't end up going lower than balance by more than 1 increment. A small gap is that this does not apply to unregistered validators that happen to have the threshold bytes already set (a pre-fork deposit that set the bytes). Those validators are anyway exited, but if the set threshold is < EB it ends up circumventing the 73 withdrawal delay. \n\nIt's not such a big deal ofc, but perhaps we want to just apply this same exact logic to all threshold bytes? Concretely, set the threshold bytes from `registration.sweep_threshold` naively, and then go through *all* validators and apply this \"raise to EB\" logic, so that it applies no matter where the threshold bytes are from (registration or deposit)\n\n```python\ndef get_upgrade_max_effective_balance(\n    pre: heze.BeaconState, registration: heze.ValidatorPQRegistration\n) -> Gwei:\n    \"\"\"\n    Return the maximum effective balance for the validator of ``registration``:\n    its sweep threshold, or the maximum it had when that is out of range,\n    raised to its balance when more than one increment below it.\n    \"\"\"\n    index = registration.validator_index\n    max_effective_balance = Gwei(registration.sweep_threshold) * EFFECTIVE_BALANCE_INCREMENT\n    if (\n        max_effective_balance < MIN_ACTIVATION_BALANCE\n        or max_effective_balance > MAX_EFFECTIVE_BALANCE_PQ\n    ):\n        max_effective_balance = heze.get_max_effective_balance(pre.validators[index])\n    balance = pre.balances[index]\n    if max_effective_balance + EFFECTIVE_BALANCE_INCREMENT < balance:\n        max_effective_balance = min(\n            balance - balance % EFFECTIVE_BALANCE_INCREMENT, MAX_EFFECTIVE_BALANCE_PQ\n        )\n    return max_effective_balance\n```",
+      "createdAt": "2026-12-14T11:02:54.431000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Oh this is perhaps cause your branch assumes there's a way of setting the threshold in Heze? I worked under the assumption this didn't happen and we will only have such a deposit in I",
+      "createdAt": "2026-12-14T11:05:11.159000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "can't you always make a deposit that has those bytes set in the credential?",
+      "createdAt": "2026-12-14T11:26:20.969000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "heze ignores them but they are there",
+      "createdAt": "2026-12-14T11:26:25.328000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is the approach I mentioned https://github.com/ethlabs-org/consensus-specs/commit/e71834decf43fc22533a055d397cdb82bef0bb6c",
+      "createdAt": "2026-12-14T11:26:55.380000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah, but I am assuming that we don't use that pattern. That was a hack from the Lido team because we weren't going to change the contract over them. Now  we need an entire new deposit contract for I so I assumed we would do it properly then: this includes adding the custom sweep threshold and the withdrawal credential preregistration tracking. I asked <@402080271563751435> to look at the cost of the latter, but I assumed the former is a given.",
+      "createdAt": "2026-12-14T11:42:21.685000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So my PR I think is consistent in this form of view, if we go tith 8148 on Heze of course then things will need to change,  I just think that's a mistake that comes even with this tech debt",
+      "createdAt": "2026-12-14T11:43:23.721000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "threshold, given it now lives in unused WC bytes, can be processed by the current contract no problem",
+      "createdAt": "2026-12-14T11:46:24.216000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What do you mean by \"we don't use that pattern\"?  Someone can just make a deposit with that today, and then go around the withdrawal delay at the fork. It's weird but it's possible?",
+      "createdAt": "2026-12-14T12:54:11.764000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(as in, regardless of whether it's a pattern we endorse)",
+      "createdAt": "2026-12-14T12:54:22.764000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(again, it's not a huge deal, just avoids the withdrawal delay at the fork so maybe worth fixing)",
+      "createdAt": "2026-12-14T12:54:46.452000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, I meant that I assumed that we were *not* doing 8148 in H* since it didn't make sense to me",
+      "createdAt": "2026-12-14T15:06:58.778000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Without 8148 but with your mass consolidation PR, you can have the problem I mentioned above iiuc. I deposit a validator today with threshold bytes set in the credential, then at Izar your mass consolidation processing deals with threshold bytes set in `registrations`, but it does not deal with ones for unregistered validators. My unregistered validator ends up being exited but with a lower sweep threshold than its EB, and swept",
+      "createdAt": "2026-12-14T15:11:50.875000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Maybe I am missing something 😄",
+      "createdAt": "2026-12-14T15:11:59.990000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no, the mass consolidation does not take anything from the withdrawal credentials",
+      "createdAt": "2026-12-14T15:12:52.126000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "it reads the custom threshold from the request itself",
+      "createdAt": "2026-12-14T15:13:01.041000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "and we never use the pattern of reading the withdrawal credentials.",
+      "createdAt": "2026-12-14T15:13:13.052000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, but unregistered validators can still have those bytes already",
+      "createdAt": "2026-12-14T15:13:14.541000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that's kinda irrelevant, unregistered validators are exited",
+      "createdAt": "2026-12-14T15:13:31.548000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "and new validators will send the custom sweep via the deposit contraxct",
+      "createdAt": "2026-12-14T15:13:45.284000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, the only difference is that they would have their balance excess swept instead of having 73 days lockup",
+      "createdAt": "2026-12-14T15:13:53.653000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that's all I am saying",
+      "createdAt": "2026-12-14T15:14:00.927000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "oh I didn't really look at your paths to exit indeed, I don't see why the withdrawal credentials bytes would be even used, so I'll look into your spec, but I believe it should be trivial to set all validators that aren't PQ registered just be exited and wait the 73 lockup",
+      "createdAt": "2026-12-14T15:15:30.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "From https://github.com/ethereum/consensus-specs/pull/5989/changes#diff-5200ecfde3ed12842edcb35cbb6936c72926fed7db405c8ed1ef5a376fae05caR198\n\n```python\ndef process_validator_pq_registrations(pre: heze.BeaconState) -> None:\n    ...\n    for registration in get_validator_pq_registrations(pre):\n        index = registration.validator_index\n        validator = pre.validators[index]\n        max_effective_balance = get_upgrade_max_effective_balance(pre, registration)\n        if heze.has_eth1_withdrawal_credential(validator):\n            validator.withdrawal_credentials = Bytes32(\n                COMPOUNDING_WITHDRAWAL_PREFIX + validator.withdrawal_credentials[1:]\n            )\n  ...\n```\n\nJust to confirm, we said in the call we don't want to convert everyone to 0x02, so this should be changed? Should we keep 0x01 unless your `registration.sweep_threshold` sets a higher threshold than 32 ETH, in which case we switch to 0x02?",
+      "createdAt": "2026-12-14T16:01:27.759000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "parallel discussion but yes agree https://discord.com/channels/595666850260713488/1575562021515305044/1582064640597426287",
+      "createdAt": "2026-12-14T16:08:43.592000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "On RocketPool:",
+      "createdAt": "2026-12-14T16:13:03.496000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "d7fdb351a493e25c08bda652cf0ca407aab51cd153f7de54404c534ccce78d2c"
+        }
+      ]
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think it's better to continue this here. I added those paths cause\n-  it is simpler on the spec, \n- it simplifies implementations, \n- we can get rid of the withdrawal credential prefix altogether (it does not even make sense to have it at all) \n- we can move to have a field which is 20 bytes in the new validator struct\n- We can add a \"version\" to the validator if we want to deal with such things, instead of the hack of the withdrawal credentials that is tech debt itself. \n- it is exactly the same behavior to be 0x02 than 0x01 + 32 sweep. \n\nHowever, people have argued that something \"may\" break by moving 0x01 to 0x02 forcibly. I don't have an answer to those statements, surely something may always break. But honestly the biggest consumers of these are pools and people that prove against the beacon state and those are utterly broken anyway by PQ",
+      "createdAt": "2026-12-14T16:18:58.241000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if we don't add that change then yes, the path to fix it is to make them 0x02 automatically if the sweep is higher than 32 and keep them as 01 if the sweep is 32, but then we need to audit usage of the flag.",
+      "createdAt": "2026-12-14T16:19:56.932000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "From what I can tell them from agents looking at staking setups, RocketPool is the main one that breaks because of this. Perhaps we can see if they are able to deal with that change",
+      "createdAt": "2026-12-14T16:23:51.891000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nashatyrev",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "BTW stream compression of the GossipSub stream (for all the topics) with a context window large enough would easily handle this case. I believe adding stream Snappy would be much easier than introducing gossip protocol changes",
+      "createdAt": "2026-12-14T16:31:58.506000+00:00",
+      "attachments": []
+    },
+    {
+      "author": ".just_kk",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "interesting, did we try to measure it in any simulation already?",
+      "createdAt": "2026-12-14T16:57:19.090000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@935504619554107392> for you guys is it fine for bytes 1-2 to be written to 2048 when a 0x02 validator doesn't specify a sweep threshold through registration?",
+      "createdAt": "2026-12-14T17:18:36.169000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(rather than staying 0 bytes)",
+      "createdAt": "2026-12-14T17:18:48.655000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Either way I think you'd need to deal with possibly different thresholds, because someone (else) could top-up the validators  by 1 ETH and force a new threshold to be written. Is that fine overall?",
+      "createdAt": "2026-12-14T17:21:13.484000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm very lost why are we still using the withdrawal credentials for the threshold?",
+      "createdAt": "2026-12-14T17:26:08.873000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@520034910149410861> ?",
+      "createdAt": "2026-12-14T17:26:12.116000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Just add the sweep threshold to the damned validator structure as a field, we're already changing that structure and paying the price aren't we?",
+      "createdAt": "2026-12-14T17:27:16.668000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "remove entirely withdrawal credentials and make it \"fee recipient\" or \"eth1_address\" or whatever.",
+      "createdAt": "2026-12-14T17:27:54.125000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is from your branch 😄\n\n```\ndef set_max_effective_balance(validator: heze.Validator, max_effective_balance: Gwei) -> None:\n    \"\"\"\n    Store ``max_effective_balance`` in bytes 1 and 2 of the compounding\n    withdrawal credentials of ``validator``.\n    \"\"\"\n    credentials = validator.withdrawal_credentials\n    increments = Uint16(max_effective_balance // EFFECTIVE_BALANCE_INCREMENT)\n    validator.withdrawal_credentials = Bytes32(\n        credentials[:1] + uint_to_bytes(increments) + credentials[3:]\n    )\n```",
+      "createdAt": "2026-12-14T17:29:25.592000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But sure, let's do that then",
+      "createdAt": "2026-12-14T17:31:41.229000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that's because I just wanted the **minimal** change to your branch to make it simple to review",
+      "createdAt": "2026-12-14T17:31:56.767000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And it took the logic from 8148, but we don't need to use it at all if we do it in I*",
+      "createdAt": "2026-12-14T17:32:32.610000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we are changing the validator anyway so we can do things right since the beginning instead of keeping these hacks",
+      "createdAt": "2026-12-14T17:32:50.078000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Makes sense",
+      "createdAt": "2026-12-14T17:35:24.596000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "However there's enough moving pieces with all this that I think it would make sense to just have the base pq-orbit spec without mass consolidations and maxeb increase to start, contrary to what I said in the call",
+      "createdAt": "2026-12-14T17:36:08.800000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah we all were on that vibe already: let's test pq-orbit genesis right now, and lets worry about these things later, they don't even need to be argued about you (or I if you don't want to) can open a PR to fix these things immediately after the test shows it's viable",
+      "createdAt": "2026-12-14T17:46:51.911000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@520034910149410861> I'd like your input on this. <@586161934425128960> raised that the cost of some of the checks I added to get the proofs of safety are high. Concretely, we check when registering a PQ consolidation S->T that S is not the target of a pending consolidation.  And conversely, when processing a consolidation request S->T we check that S is not the target of a PQ registration. \n\nIf we remove these checks **no ETH double minting** happens, and no loss of funds happens. However, my proofs with regards to relations with Exits are affected. For example consider the following scenario\n\nTake X->S pending in the EL queue and S→T registered. If X-> S is still pending at the upgrade:\n\n1. S is consolidated into T and exits, withdrawable at the upgrade epoch.\n2. Later X's balance lands on the exited S.\n3. The sweep pays it at once to S's withdrawal address.\n\nSo the balance of X can be either exited at the fork (and paid to S's withdrawal address) or not exited at the fork and be on T's, depending on how the queue proceeds. \n\nAre we OK with these minutiae and we can remove these checks?",
+      "createdAt": "2026-12-14T19:41:42.058000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "From what I can tell, this seems fine",
+      "createdAt": "2026-12-14T23:25:33.017000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "One small thing: right now (at least the latest I have seen) e allow any registered target, even exited. We should require the target to be active I think, and skip the consolidation if not? So balance cannot be moved to an exited validator directly",
+      "createdAt": "2026-12-14T23:28:26.780000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Otherwise I think the only other thing I am aware of is that someone's small top-up can cause a large consolidation to fail, if it was meant to get exactly to 8192",
+      "createdAt": "2026-12-14T23:29:34.141000+00:00",
+      "attachments": []
+    }
+  ]
+}
