@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl",
   "date": "2026-12-16",
-  "messageCount": 3,
-  "sourceHash": "4ed3007aa412770ae2fabab0f1501d9cccb74133de76fb1506755630662b8e96",
-  "searchText": "<@&595683609080365088> <@&595681771690000403> your current `orb-devnet-0` branches don't have this implemented! Ah shit I'll do it in a few hours updated",
+  "messageCount": 46,
+  "sourceHash": "f1f87c001fd08077f5ed44f6c20a3f5efb8b5bd57c69036d9f6027522c24769b",
+  "searchText": "<@&595683609080365088> <@&595681771690000403> your current `orb-devnet-0` branches don't have this implemented! Ah shit I'll do it in a few hours updated No, terence's telemetry change isn't in yet. Prysm's orb-devnet-0 branch is still at 434aac5 (01:16 UTC), and the branch has no telemetry or measurement code. I also checked open and recent PRs on OffchainLabs/prysm and the branches on terence's fork, and found nothing related. Ya I know I didn't follow telemetry too closely. I'll handle it in the next 2 hours I'm not kidding, we left our laptops in the Uber. Waiting for the driver now. Our security team is gonna be pissed when they find out doesn't change the fact you said \"will be done in 2h\" 2.5h ago 😂 How can you leave the laptop in an Uber! What was Tommy doing <@&1573153274616356916> Is it fair to say the PQ registration contract is the same whether we go pq-gasper or pq-orb? I think we want sweep threshold + mass consolidation in it either way: pq-orb needs it, and for pq-gasper it means far fewer signatures on the network. I went through both spec branches. Rough split: Same either way: - the registration contract and how the CL reads it - what happens at the fork (unregistered validators get exited) - whether registrations need to be finalized before the fork - BLS key change (0x00 → 0x01) goes away, so 0x00 validators have to switch before the fork or they can't register - keys/signatures, no sync committees / light clients Different: - MaxEB: gasper can stay at 2048, orb basically needs 8192 (otherwise the core can't hold enough stake) - attestations: aggregated proofs vs individual signatures in blocks - networking, rewards, fork choice all follow from that The contract already has sweep threshold + consolidations, but neither CL branch (pq or pq-orb) can read them yet. That part only exists in drafts on the orb branch. Since it's the same for both routes, can we land it once for both? I wonder if we could put the shared parts under izar namespace? Yes this was agreed already El my answer was just for the first part We also need the Max EB change either way, otherwise we invalidate the social contract of freezing the contract The point is that at deployment time, operators need to know exactly what to expect from the contract, regardless of consensus right ok in this case, we should probably just default to 8k eth for orb-devnet-0 already and on pq-devnet-5? this is done. prysm orb-devnet-0 now has the cl, orbit and cl-attestation measurement profiles (a340bbb), wire eth.telemetry/0.6 ``` flags: --telemetry-events=cl,orbit,cl-attestation env: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT (grpc by default), OTEL_RESOURCE_ATTRIBUTES=eth.node.id=<host> ``` <@412614104222531604> the attestation telemetry is limited to certain slots to save on data, so clients need to coordinate with this on their CLI ``` --telemetry-attestation-slots=4,8,16,24 --telemetry-events=orbit,cl,cl-attestation ``` and then we want some lighthouse nodes with the `bandwidth` profile at 100ms accuracy by setting ``` OTEL_METRIC_EXPORT_INTERVAL=100 ``` we could just store all atts of core no? that's almost every attestation does the core members all vote on all slots? No they vote in every epoch, but still partitioned in 32 slots i thought the duties would still be 1/32 But not storing the orbit will only save you 1/8 of the votes is what I mean Separate question: would it be possible to have more channels? Right now everything is condensed in pq-cl and it's kind of forced to go into threads where lots of stuff gets lost like, I am not even sure where I should bring up something about the spec, and yesterday discussions about the same thing were scattered across all of these For now: I am leaning towards processing the pending consolidations at the fork being the right approach. Without that, all pending consolidation sources get exited at the fork (because they're already exiting and so their registrations are removed), and then that balance sits inactive until the withdrawable epoch. That might be quite a bit later, and in the meantime that balance sits without earning rewards, unlike today's consolidation behavior where it's only for 256 epochs at most. I also think processing the pending consolidations first would simplify thinking about the interactions why couldn't we skip all pending_consolidations at the izar fork? we want ppl using that old mechanism to keep consolidating? could they take a break if they don't want to waste the request? (assuming pending consolidations is a problem) I think it's potentially difficult to fast forward regular consolidations because of how we set the exit epochs.. you'd be staking in two places at once if we don't do it correctly But the fork will exit all of the sources. No source can be active after the fork oh true yeah nice > we want ppl using that old mechanism to keep consolidating? I would assume it would still be used, idk. Skipping seems weird because then your source balance ends up withdrawn without you wanting that Not sure if there will be the case when one that can send pq_reg request might not be able to send a consolidation request via the same pq_reg machinery and will have to use regular consolidation request for that i am digging into this part of both forks now, i hope to get clarity on all possible edge cases soon <@520034910149410861> what do you think of making a separate EIP for raising the Max EB to 8192? (if you like the idea, I will handle it) Something like: https://github.com/jtraglia/EIPs/blob/b41b181551335376d71cffcc2868e38ad808e883/EIPS/eip-draft_max_effective_balance_8192.md Makes sense especially since we're now saying it's part of both paths Re adding more fields to `Validator`, we could go the opposite direction. Keep the existing shape w 8 fields. In the spirit of keeping changes minimal. https://github.com/wemeetagain/consensus-specs/pull/4 Validator (the schema of it) has never changed since phase0 and would be quite invasive <@774033563732541451> can we get a status update on pr 62? is it in a good state to be tested ? https://github.com/ethereum/EIPs/pull/12943 We could potentially replace `activation_eligibility_epoch` with `vrf_root`, not the same type though but preserves 8 fields invariant if we want that invariant to be preserved <@412614104222531604> for orb-devnet-0, Lodestar nodes need the same telemetry flags as Lighthouse/Teku/Prysm: `--telemetry-events=orbit,cl,cl-attestation --telemetry-attestation-slots=4,8,16,24` plus `eth.node.id=<host>` in `OTEL_RESOURCE_ATTRIBUTES` (Lodestar exits at startup if telemetry is on without it). On the earlier PQ devnets the lodestar group_vars only passed `--telemetry-events` (pq,cl), without the attestation events and slot args, so worth making sure that isn't carried over. Image `ethpandaops/lodestar:orb-devnet-0` is at 151447e. One more thing, if the orb-devnet-0 inventory reuses the pq-devnet-2/4 lodestar template: Lodestar `orb-devnet-0` only knows the `cl`, `cl-attestation` and `orbit` families. The old default `--telemetry-events=pq,cl` makes it exit at startup (\"Unknown telemetry event family 'pq'\"), and so does `--telemetry-ptc-slots` from `telemetry_vote_slot_args`. So for Lodestar it needs exactly the two flags above, nothing PTC. <@520034910149410861> <@412614104222531604> I changed my mind again & decided that we should just make Izar specs now. Just made this PR. Thoughts? https://github.com/ethereum/consensus-specs/pull/6014 This is a branch with: - maxeb to 8192 - sweep threshold (in the validator record, but ofc can change that if we decide we don't even want to change it) - all consolidations processed at the fork. Both pending consolidations and registration-consolidations are processed in the same way Don't have to merge as is, mostly just wanted to have a branch with everything, as a base for discussing specific ways to do these things https://github.com/ethereum/consensus-specs/pull/6013",
   "excerpts": [
     {
       "author": "ethdreamer",
@@ -28,6 +28,356 @@
       "parent": "",
       "content": "updated",
       "createdAt": "2026-12-16T03:46:12.070000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "No, terence's telemetry change isn't in yet. Prysm's orb-devnet-0 branch is still at 434aac5 (01:16 UTC), and the branch has no telemetry or measurement code. I also checked open and recent PRs on OffchainLabs/prysm and the branches on terence's fork, and found nothing related.",
+      "createdAt": "2026-12-16T07:19:17.543000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Ya I know I didn't follow telemetry too closely. I'll handle it in the next 2 hours",
+      "createdAt": "2026-12-16T08:03:32.194000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I'm not kidding, we left our laptops in the Uber. Waiting for the driver now. Our security team is gonna be pissed when they find out",
+      "createdAt": "2026-12-16T09:49:51.752000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "doesn't change the fact you said \"will be done in 2h\" 2.5h ago 😂",
+      "createdAt": "2026-12-16T10:28:57.173000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "How can you leave the laptop in an Uber! What was Tommy doing",
+      "createdAt": "2026-12-16T10:56:25.895000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@&1573153274616356916>\n\nIs it fair to say the PQ registration contract is the same whether we go pq-gasper or pq-orb? I think we want sweep threshold + mass consolidation in it either way: pq-orb needs it, and for pq-gasper it means far fewer signatures on the network.\n\nI went through both spec branches. Rough split:\n\nSame either way:\n- the registration contract and how the CL reads it\n- what happens at the fork (unregistered validators get exited)\n- whether registrations need to be finalized before the fork\n- BLS key change (0x00 → 0x01) goes away, so 0x00 validators have to switch before the fork or they can't register\n- keys/signatures, no sync committees / light clients\n\nDifferent:\n- MaxEB: gasper can stay at 2048, orb basically needs 8192 (otherwise the core can't hold enough stake)\n- attestations: aggregated proofs vs individual signatures in blocks\n- networking, rewards, fork choice all follow from that\n\nThe contract already has sweep threshold + consolidations, but neither CL branch (pq or pq-orb) can read them yet. That part only exists in drafts on the orb branch. Since it's the same for both routes, can we land it once for both? I wonder if we could put the shared parts under izar namespace?",
+      "createdAt": "2026-12-16T11:02:11.138000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes this was agreed already",
+      "createdAt": "2026-12-16T11:02:54.724000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "El my answer was just for the first part",
+      "createdAt": "2026-12-16T11:03:19.671000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We also need the Max EB change either way, otherwise we invalidate the social contract of freezing the contract",
+      "createdAt": "2026-12-16T11:04:07.710000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "The point is that at deployment time, operators need to know exactly what to expect from the contract, regardless of consensus",
+      "createdAt": "2026-12-16T11:04:41.140000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "right ok",
+      "createdAt": "2026-12-16T11:04:55.482000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "in this case, we should probably just default to 8k eth for orb-devnet-0 already and on pq-devnet-5?",
+      "createdAt": "2026-12-16T11:07:11.956000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "this is done. prysm orb-devnet-0 now has the cl, orbit and cl-attestation measurement profiles (a340bbb), wire eth.telemetry/0.6\n```\nflags: --telemetry-events=cl,orbit,cl-attestation\nenv: OTEL_EXPORTER_OTLP_LOGS_ENDPOINT (grpc by default), OTEL_RESOURCE_ATTRIBUTES=eth.node.id=<host>\n```",
+      "createdAt": "2026-12-16T11:07:54.021000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@412614104222531604> the attestation telemetry is limited to certain slots to save on data, so clients need to coordinate with this on their CLI\n```\n--telemetry-attestation-slots=4,8,16,24\n--telemetry-events=orbit,cl,cl-attestation\n```\nand then we want some lighthouse nodes with the `bandwidth` profile at 100ms accuracy by setting\n```\nOTEL_METRIC_EXPORT_INTERVAL=100\n```",
+      "createdAt": "2026-12-16T14:06:45.848000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "we could just store all atts of core no?",
+      "createdAt": "2026-12-16T14:11:59.194000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "that's almost every attestation",
+      "createdAt": "2026-12-16T14:12:43.653000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "does the core members all vote on all slots?",
+      "createdAt": "2026-12-16T14:12:59.524000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "No they vote in every epoch, but still partitioned in 32 slots",
+      "createdAt": "2026-12-16T14:13:11.261000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i thought the duties would still be 1/32",
+      "createdAt": "2026-12-16T14:13:12.077000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "But not storing the orbit will only save you 1/8 of the votes is what I mean",
+      "createdAt": "2026-12-16T14:13:30.034000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Separate question: would it be possible to have more channels? Right now everything is condensed in pq-cl and it's kind of forced to go into threads where lots of stuff gets lost",
+      "createdAt": "2026-12-16T14:14:23.012000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "like, I am not even sure where I should bring up something about the spec, and yesterday discussions about the same thing were scattered across all of these",
+      "createdAt": "2026-12-16T14:15:04.719000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "Screenshot_2026-12-16_at_15.14.57.png",
+          "content": "aa77639321f7dea3f010bb23d2b18248fd72c381057de12b69c8866f42317a3b"
+        }
+      ]
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "For now: I am leaning towards processing the pending consolidations at the fork being the right approach. Without that, all pending consolidation sources get exited at the fork (because they're already exiting and so their registrations are removed), and then that balance sits inactive until the withdrawable epoch. That might be quite a bit later, and in the meantime that balance sits without earning rewards, unlike today's consolidation behavior where it's only for 256 epochs at most. I also think processing the pending consolidations first would simplify thinking about the interactions",
+      "createdAt": "2026-12-16T14:21:57.431000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "why couldn't we skip all pending_consolidations at the izar fork? we want ppl using that old mechanism to keep consolidating? could they take a break if they don't want to waste the request? (assuming pending consolidations is a problem)",
+      "createdAt": "2026-12-16T14:37:25.238000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think it's potentially difficult to fast forward regular consolidations because of how we set the exit epochs.. you'd be staking in two places at once if we don't do it correctly",
+      "createdAt": "2026-12-16T14:37:46.129000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "But the fork will exit all of the sources. No source can be active after the fork",
+      "createdAt": "2026-12-16T14:38:22.653000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "oh true yeah nice",
+      "createdAt": "2026-12-16T14:39:49.160000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "> we want ppl using that old mechanism to keep consolidating? \nI would assume it would still be used, idk. Skipping seems weird because then your source balance ends up withdrawn without you wanting that",
+      "createdAt": "2026-12-16T14:39:52.132000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Not sure if there will be the case when one that can send pq_reg request might not be able to send a consolidation request via the same pq_reg machinery and will have to use regular consolidation request for that",
+      "createdAt": "2026-12-16T14:43:46.146000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "i am digging into this part of both forks now, i hope to get clarity on all possible edge cases soon",
+      "createdAt": "2026-12-16T14:44:55.576000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@520034910149410861> what do you think of making a separate EIP for raising the Max EB to 8192?",
+      "createdAt": "2026-12-16T14:45:32.500000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "(if you like the idea, I will handle it)",
+      "createdAt": "2026-12-16T14:45:41.164000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Something like: https://github.com/jtraglia/EIPs/blob/b41b181551335376d71cffcc2868e38ad808e883/EIPS/eip-draft_max_effective_balance_8192.md",
+      "createdAt": "2026-12-16T14:46:53.057000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Makes sense especially since we're now saying it's part of both paths",
+      "createdAt": "2026-12-16T14:47:02.967000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "wemeetagain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Re adding more fields to `Validator`, we could go the opposite direction. Keep the existing shape w 8 fields. In the spirit of keeping changes minimal.\nhttps://github.com/wemeetagain/consensus-specs/pull/4",
+      "createdAt": "2026-12-16T15:24:36.214000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "etan_status",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Validator (the schema of it) has never changed since phase0 and would be quite invasive",
+      "createdAt": "2026-12-16T15:25:30.975000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabasbusa",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@774033563732541451> can we get a status update on pr 62? is it in a good state to be tested ?",
+      "createdAt": "2026-12-16T15:38:59.726000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "https://github.com/ethereum/EIPs/pull/12943",
+      "createdAt": "2026-12-16T15:41:30.280000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We could potentially replace `activation_eligibility_epoch` with `vrf_root`, not the same type though but preserves 8 fields invariant if we want that invariant to be preserved",
+      "createdAt": "2026-12-16T15:46:21.770000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@412614104222531604> for orb-devnet-0, Lodestar nodes need the same telemetry flags as Lighthouse/Teku/Prysm:\n`--telemetry-events=orbit,cl,cl-attestation --telemetry-attestation-slots=4,8,16,24`\nplus `eth.node.id=<host>` in `OTEL_RESOURCE_ATTRIBUTES` (Lodestar exits at startup if telemetry is on without it). On the earlier PQ devnets the lodestar group_vars only passed `--telemetry-events` (pq,cl), without the attestation events and slot args, so worth making sure that isn't carried over. Image `ethpandaops/lodestar:orb-devnet-0` is at 151447e.",
+      "createdAt": "2026-12-16T16:52:51.797000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "One more thing, if the orb-devnet-0 inventory reuses the pq-devnet-2/4 lodestar template: Lodestar `orb-devnet-0` only knows the `cl`, `cl-attestation` and `orbit` families. The old default `--telemetry-events=pq,cl` makes it exit at startup (\"Unknown telemetry event family 'pq'\"), and so does `--telemetry-ptc-slots` from `telemetry_vote_slot_args`. So for Lodestar it needs exactly the two flags above, nothing PTC.",
+      "createdAt": "2026-12-16T16:53:51.949000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@520034910149410861> <@412614104222531604> I changed my mind again & decided that we should just make Izar specs now. Just made this PR. Thoughts?\nhttps://github.com/ethereum/consensus-specs/pull/6014",
+      "createdAt": "2026-12-16T17:25:00.949000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "This is a branch with:\n- maxeb to 8192\n- sweep threshold (in the validator record, but ofc can change that if we decide we don't even want to change it)\n- all consolidations processed at the fork. Both pending consolidations and registration-consolidations are processed in the same way \n\nDon't have to merge as is, mostly just wanted to have a branch with everything, as a base for discussing specific ways to do these things\n\nhttps://github.com/ethereum/consensus-specs/pull/6013",
+      "createdAt": "2026-12-16T17:36:25.239000+00:00",
       "attachments": []
     }
   ]
