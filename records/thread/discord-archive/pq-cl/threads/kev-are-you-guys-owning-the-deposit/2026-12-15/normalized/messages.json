@@ -1,0 +1,570 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/@Kev are you guys owning the deposit",
+  "date": "2026-12-15",
+  "messageCount": 70,
+  "sourceHash": "b4c0e4cfed9fc98da4c15ca3df2ae503900db55b17b85f21c29067d28532348d",
+  "searchText": "My main concern with refunds is that we’d still need a lot of the same workarounds we have today because of deposit front-running. Refunds turn theft into griefing, which is an improvement. But the underlying problem remains. A successful deposit transaction still doesn’t guarantee that a validator will be created with the supplied WC. Imagine a staking pool distributing 320 ETH equally between two node operators. We make 10 deposits in a single transaction. Can we now record in our contracts that we’ve allocated 160 ETH to each operator? What if we get 64 ETH back? Did we end up with 4 validators each, or 5 and 3? This affects how we distribute the next deposits, calculate operator rewards, enforce staking limits, etc. A refund returns the ETH, but it doesn’t revert the pool’s accounting. We still need to track pending registrations, get the results back on-chain, reconcile our accounting and redistribute the funds. Even if refunds happen within a single slot. > What is the economic incentive for a node operator to perform such a griefing attack? That's why I call it griefing 🙂 We have permissionless staking modules in Lido where anyone can become a node operator by providing a bond. We have to design the protocol assuming someone will do this, regardless of their economic incentives. And if we want to penalize such behavior, that's another mechanism we have to build. > Can you not send a small deposit initially followed by a larger topup? Absolutely! That's actually one of the most common workarounds today. Rocket Pool, ether.fi, Stader, Lido and others have built different variations of this approach involving predeposits, bonds, oracles, on-chain WC proofs, etc. Others rely on guardian committees to prevent front-running. We did quite a bit of research on this when working on EIP-8205. You can find more details on the problem and how different protocols deal with it today here: - https://hackmd.io/@george-avs/r1oK_afsbe - https://eip8205.com/ I'm perfectly fine with staking being asynchronous. I just want a synchronous guarantee that the validator will be created with the supplied WC. It can actually happen much later. Take 8205, for example. It does require an extra preregistration step, but after that we can verify that the key is bound to the expected WC and make the deposit atomically in a single EL transaction. If we can't verify that, the transaction reverts. This is already a huge simplification for staking protocols. I understand the concerns about adding complexity to Ethereum. But we're already paying for the lack of this guarantee with a lot of complexity at the application layer. And this is why I see refunds as more of a workaround. From a staking protocol developer’s perspective, very little changes compared to what we have today. We reduce the risk of losing funds, but much of the complexity of handling deposits remains. Every staking protocol will still have to build, audit and maintain its own solution around the same missing guarantee. And getting rid of all that complexity was one of the main reasons we wanted to solve deposit front-running at the Ethereum level in the first place. Taking the EL registry idea a bit further, what if we moved the withdrawal address check in EIP-8483 to the EL as well? We could require an SSZ proof of the validator’s withdrawal credentials and verify that `msg.sender` matches the withdrawal address. This would also simplify CL client implementations and testing by keeping the authorization logic in a single contract that will be audited. As validators submit their PQ registrations, we’d populate the EL registry with `XMSS pubkey → withdrawal address` mappings, updating them on re-registration. If we also guarantee that the CL adopts each validator’s latest registration at an agreed cutoff, even if the validator has since exited or consolidated, we’d have an exact mapping of all migrated XMSS keys on the EL by the time of the PQ fork. No additional CL → EL backfill needed. Wdyt? <@565595741477928990> thanks this is very useful context. A few more questions: * Would you consider it critical to have existing validators populated in the EL registry? I think it will be a difficult ask as the 8483 contract is approaching a freeze. * Is 8205 preregistration good enough? What additional value does the EL registry provide? <@565595741477928990> is this something you want to raise for discussion in todays CL breakout call? I'm not proposing you present a comprehensive solution but I think an early temperature check to assess what is in / out of scope would allow us to define the constraints within which our solution must operate. Just throwing out an idea. How about just having preregistration support on the EL contract and nothing more? I.e. prereigstration registers a pubkey against a digest of the expected signed message. For a initial deposit you check if a preregistration exists, if it does then you assert the signed message matches. Optionally upon initial deposit succesfully matched to a preregistration remove the entry to mitigate state bloat. Yeah, that's an interesting idea. Like 8205, but simpler. But I still don't quite understand what to do with the keys that are already on CL The deposit contract still doesn’t know the entire validators set on CL, right? Let’s say an operator has an old key (from before Izar) witch WCs 0x0...A that the new deposit contract doesn’t processed. They could create a registration for it using other WCs witch WCs 0x0...B. If someone makes a deposit using that pre-registration, what will happen on CL? > Optionally upon initial deposit succesfully matched to a preregistration remove the entry to mitigate state bloat. Some data should stay so that you can't pre-register the same key after the first deposit is made Good catch yes 👍 And for the keys that were on CL before the contract was activated, we can simply have a contract with the map keccak256(pubkey) -> bool If the key is in the map, pre-regs are declined, And we populate this map moving forward with the ~~new pre-regs~~ deposits Not sure if we did smth like a pre-loaded map, but it does not seem to be the end of the world Why do you need this for existing validators? Isn’t the front run only a concern for new validators? So that you prohibit pre-reg for the keys that were on CL before the contract is added Otherwise pre-reg is only partial and you need to deal with refunds or smth on CL with the pre-loaded map CL can trust EL fully I think this is a good middle ground for the LST protocols. Yeah, we can simply maintain a list of all keys up to I* and make sure we do not deposits them. But it's not entirely clear how to handle this edge case in CL. This means the deposit contract won’t be able to distinguish between top-ups and existing keys, so we’ll need some kind of workaround. Is there a way we can distinguish the keys themselves? Maybe a specific byte, for example, to identify migrated keys (all xmss keys before new deposit contract)? Top up is defined as a separate request type I was thinking that top ups would not need any validation on the deposit contract and instead pools can use CL ssz proofs? Sorry, I was referring to re-registration. What should happen on CL when someone call registration for existing old pubkey? You mean for bls -> xmss? for deposit registration for old bls key that was converted to xmss Do you mean preregistration of Xmss against the bls key? That’s handled by the preregistration contract not the deposit contract > The deposit contract still doesn’t know the entire validators set on CL, right? Let’s say an operator has an old key (from before Izar) witch WCs 0x0...A that the new deposit contract doesn’t processed. They could create a registration for it using other WCs witch WCs 0x0...B. If someone makes a deposit using that pre-registration, what will happen on CL? I'm still thinking about this situation. The deposit contract starts with I* in your idea, right? with empty state At that point, there are already validators on CL and they already have their xmss keys. Nothing prevents someone from submitting a pre-registration to such old xmss keys to the deposit contract and triggering the deposit, right? How is such a operation will be processed on CL? Right I understand what you mean. Do you know if non-inclusion proofs are possible on the CL? Only via zk Hmmm Are staking pools sensitive to this sort of griefing attack? It seems different to the front running attack. Is there any way we can separate the keys used for PQ registration (migration from BLS) from the new ones that could be used for new deposits? Some special byte. That would solve the problem Lido can figure out a workaround. Tho it will be better to have a single solution on Ethereum level that everyone can rely on How are validators “whitelisted” in the first place? I think this can be solved for LST. Just by having a list of pubkeys what was already on CL before I*. I'm more interested in how CL should behave in this case and whether it can be solved properly. I don’t think the EL pre-reg solution would have a robust solution here and I’d need to give the behaviour more thought. What are your thoughts on this? Pre-reg that allows used pubkey is broken and you need to deal with in on CL This is why now is a great time to solve it correctly One option would be to use SMT nullifiers Aren't pre-populating a contract storage easier? Yes that can work But this introduces some synchrony requirements It’s effectively a data migration It is indeed. This why I said that I'm not sure we did that before Ok let’s give this some more thought What if we could solve this by introducing versioned XMSS public keys? An XMSS public key consists of two parts: root and P. The latter is a pseudorandom public parameter derived from the secret seed. I’m not a cryptographer, but I wonder if we could borrow a byte or two from P to encode a key version, or extend it by a couple of bytes without compromising security. The current CL spec already compares the full public key (root || P), so keys with the same root but different P values would be treated as distinct keys identifying different validators. The version might also be useful for any future migrations or other cases where we want to separate key spaces. If that's feasible, we could enforce the following: - The EIP-8483 registration contract only accepts v0 XMSS keys. This can be checked directly on the EL. Just one extra check to the contract - At I*, all migrating validators switch to their registered v0 XMSS keys. - The new deposit contract, activated at I*, only accepts v1 and above for initial registrations. Top-ups are allowed for any key version. This would give us two disjoint key spaces by construction. The deposit contract could start with an empty state and still guarantee that no migrated key can ever be registered again. Wdyt? we can add versions to the validator structure itself if we need them now I like this idea Let's do it then! No data migration then And we will be able to see OG leanXMSS keys lol wen OG claimable NFT's 😅 <@755590043632140352> WDYT? <@774033563732541451> can you chime in? We have some stuff regarding registration contract here This I think we need to explore the feasability of the construction a little more regarding the domain seperation of keyspace as using the (pubkey, vrf) may require a bunch of grinding / be infeasible. However I think this is a technicality and the broad idea is sound. We may need to seperate using the leaf 0 pubkey for example. I don't have strong feelings about this, but if I were to do this with versions I'd do it on the CL. The contract does not care at all about the CL version. At the I fork we onboard all existing preregistered validators as v0, and any new validator as v1. However, even this is tricky given that we will consume only finalized pq-regs At any rate you guys can do whatever you want on the deposit contract, but don't change t",
+  "excerpts": [
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "My main concern with refunds is that we’d still need a lot of the same workarounds we have today because of deposit front-running.\n\nRefunds turn theft into griefing, which is an improvement. But the underlying problem remains. A successful deposit transaction still doesn’t guarantee that a validator will be created with the supplied WC.\n\nImagine a staking pool distributing 320 ETH equally between two node operators. We make 10 deposits in a single transaction. Can we now record in our contracts that we’ve allocated 160 ETH to each operator?\n\nWhat if we get 64 ETH back? Did we end up with 4 validators each, or 5 and 3? This affects how we distribute the next deposits, calculate operator rewards, enforce staking limits, etc.\n\nA refund returns the ETH, but it doesn’t revert the pool’s accounting. We still need to track pending registrations, get the results back on-chain, reconcile our accounting and redistribute the funds. Even if refunds happen within a single slot.\n\n> What is the economic incentive for a node operator to perform such a griefing attack?\n\nThat's why I call it griefing 🙂 We have permissionless staking modules in Lido where anyone can become a node operator by providing a bond. We have to design the protocol assuming someone will do this, regardless of their economic incentives. And if we want to penalize such behavior, that's another mechanism we have to build.",
+      "createdAt": "2026-12-15T09:50:00.954000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> Can you not send a small deposit initially followed by a larger topup?\n\nAbsolutely! That's actually one of the most common workarounds today. Rocket Pool, ether.fi, Stader, Lido and others have built different variations of this approach involving predeposits, bonds, oracles, on-chain WC proofs, etc. Others rely on guardian committees to prevent front-running.\n\nWe did quite a bit of research on this when working on EIP-8205. You can find more details on the problem and how different protocols deal with it today here:\n- https://hackmd.io/@george-avs/r1oK_afsbe\n- https://eip8205.com/\n\nI'm perfectly fine with staking being asynchronous. I just want a synchronous guarantee that the validator will be created with the supplied WC. It can actually happen much later.\n\nTake 8205, for example. It does require an extra preregistration step, but after that we can verify that the key is bound to the expected WC and make the deposit atomically in a single EL transaction. If we can't verify that, the transaction reverts. This is already a huge simplification for staking protocols.\n\nI understand the concerns about adding complexity to Ethereum. But we're already paying for the lack of this guarantee with a lot of complexity at the application layer.\n\nAnd this is why I see refunds as more of a workaround. From a staking protocol developer’s perspective, very little changes compared to what we have today. We reduce the risk of losing funds, but much of the complexity of handling deposits remains. Every staking protocol will still have to build, audit and maintain its own solution around the same missing guarantee.\n\nAnd getting rid of all that complexity was one of the main reasons we wanted to solve deposit front-running at the Ethereum level in the first place.",
+      "createdAt": "2026-12-15T09:50:03.239000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Taking the EL registry idea a bit further, what if we moved the withdrawal address check in EIP-8483 to the EL as well?\n\nWe could require an SSZ proof of the validator’s withdrawal credentials and verify that `msg.sender` matches the withdrawal address. This would also simplify CL client implementations and testing by keeping the authorization logic in a single contract that will be audited.\n\nAs validators submit their PQ registrations, we’d populate the EL registry with `XMSS pubkey → withdrawal address` mappings, updating them on re-registration.\n\nIf we also guarantee that the CL adopts each validator’s latest registration at an agreed cutoff, even if the validator has since exited or consolidated, we’d have an exact mapping of all migrated XMSS keys on the EL by the time of the PQ fork. No additional CL → EL backfill needed.\n\nWdyt?",
+      "createdAt": "2026-12-15T09:51:03.529000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@565595741477928990> thanks this is very useful context. A few more questions:\n\n* Would you consider it critical to have existing validators populated in the EL registry? I think it will be a difficult ask as the 8483 contract is approaching a freeze.\n* Is 8205 preregistration good enough? What additional value does the EL registry provide?",
+      "createdAt": "2026-12-15T10:02:59.822000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@565595741477928990> is this something you want to raise for discussion in todays CL breakout call?",
+      "createdAt": "2026-12-15T11:36:28.197000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm not proposing you present a comprehensive solution but I think an early temperature check to assess what is in / out of scope would allow us to define the constraints within which our solution must operate.",
+      "createdAt": "2026-12-15T11:43:16.328000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Just throwing out an idea. How about just having preregistration support on the EL contract and nothing more? I.e. prereigstration registers a pubkey against a digest of the expected signed message. For a initial deposit you check if a preregistration exists, if it does then you assert the signed message matches. Optionally upon initial deposit succesfully matched to a preregistration remove the entry to mitigate state bloat.",
+      "createdAt": "2026-12-15T13:06:50.312000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yeah, that's an interesting idea. Like 8205, but simpler. But I still don't quite understand what to do with the keys that are already on CL\n\nThe deposit contract still doesn’t know the entire validators set on CL, right? Let’s say an operator has an old key (from before Izar) witch WCs 0x0...A that the new deposit contract doesn’t processed. They could create a registration for it using other WCs witch WCs 0x0...B. If someone makes a deposit using that pre-registration, what will happen on CL?",
+      "createdAt": "2026-12-15T14:33:31.225000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> Optionally upon initial deposit succesfully matched to a preregistration remove the entry to mitigate state bloat.\nSome data should stay so that you can't pre-register the same key after the first deposit is made",
+      "createdAt": "2026-12-15T14:36:56.469000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Good catch yes 👍",
+      "createdAt": "2026-12-15T14:37:19.818000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And for the keys that were on CL before the contract was activated, we can simply have a contract with the map keccak256(pubkey) -> bool\n\nIf the key is in the map, pre-regs are declined, And we populate this map moving forward with the ~~new pre-regs~~ deposits",
+      "createdAt": "2026-12-15T14:39:35.768000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Not sure if we did smth like a pre-loaded map, but it does not seem to be the end of the world",
+      "createdAt": "2026-12-15T14:40:43.847000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why do you need this for existing validators? Isn’t the front run only a concern for new validators?",
+      "createdAt": "2026-12-15T14:40:47.242000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So that you prohibit pre-reg for the keys that were on CL before the contract is added",
+      "createdAt": "2026-12-15T14:41:18.733000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Otherwise pre-reg is only partial and you need to deal with refunds or smth on CL",
+      "createdAt": "2026-12-15T14:41:49.524000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "with the pre-loaded map CL can trust EL fully",
+      "createdAt": "2026-12-15T14:42:04.171000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think this is a good middle ground for the LST protocols. Yeah, we can simply maintain a list of all keys up to I* and make sure we do not deposits them. But it's not entirely clear how to handle this edge case in CL. \n\nThis means the deposit contract won’t be able to distinguish between top-ups and existing keys, so we’ll need some kind of workaround. Is there a way we can distinguish the keys themselves? Maybe a specific byte, for example, to identify migrated keys (all xmss keys before new deposit contract)?",
+      "createdAt": "2026-12-15T14:42:09.549000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Top up is defined as a separate request type",
+      "createdAt": "2026-12-15T14:43:02.698000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I was thinking that top ups would not need any validation on the deposit contract and instead pools can use CL ssz proofs?",
+      "createdAt": "2026-12-15T14:44:28.281000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Sorry, I was referring to re-registration. What should happen on CL when someone call registration for existing old pubkey?",
+      "createdAt": "2026-12-15T14:45:50.726000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You mean for bls -> xmss?",
+      "createdAt": "2026-12-15T14:46:41.967000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "for deposit registration for old bls key that was converted to xmss",
+      "createdAt": "2026-12-15T14:47:22.347000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Do you mean preregistration of Xmss against the bls key? That’s handled by the preregistration contract not the deposit contract",
+      "createdAt": "2026-12-15T14:48:23.616000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> The deposit contract still doesn’t know the entire validators set on CL, right? Let’s say an operator has an old key (from before Izar) witch WCs 0x0...A that the new deposit contract doesn’t processed. They could create a registration for it using other WCs witch WCs 0x0...B. If someone makes a deposit using that pre-registration, what will happen on CL? \n\nI'm still thinking about this situation.\n\nThe deposit contract starts with I* in your idea, right? with empty state\nAt that point, there are already validators on CL and they already have their xmss keys.\n\nNothing prevents someone from submitting a pre-registration to such old xmss keys to the deposit contract and triggering the deposit, right? How is such a operation will be processed on CL?",
+      "createdAt": "2026-12-15T14:51:28.550000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Right I understand what you mean. Do you know if non-inclusion proofs are possible on the CL?",
+      "createdAt": "2026-12-15T14:55:26.807000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Only via zk",
+      "createdAt": "2026-12-15T14:55:52.369000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Hmmm",
+      "createdAt": "2026-12-15T14:55:59.105000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Are staking pools sensitive to this sort of griefing attack? It seems different to the front running attack.",
+      "createdAt": "2026-12-15T14:57:11.303000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Is there any way we can separate the keys used for PQ registration (migration from BLS) from the new ones that could be used for new deposits? Some special byte. That would solve the problem",
+      "createdAt": "2026-12-15T14:57:27.158000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Lido can figure out a workaround. Tho it will be better to have a single solution on Ethereum level that everyone can rely on",
+      "createdAt": "2026-12-15T14:58:11.582000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "How are validators “whitelisted” in the first place?",
+      "createdAt": "2026-12-15T14:59:15.317000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think this can be solved for LST. Just by having a list of pubkeys what was already on CL before I*. I'm more interested in how CL should behave in this case and whether it can be solved properly.",
+      "createdAt": "2026-12-15T14:59:23.177000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I don’t think the EL pre-reg solution would have a robust solution here and I’d need to give the behaviour more thought.",
+      "createdAt": "2026-12-15T15:02:21.496000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What are your thoughts on this?",
+      "createdAt": "2026-12-15T15:03:38.052000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Pre-reg that allows used pubkey is broken and you need to deal with in on CL",
+      "createdAt": "2026-12-15T15:03:49.039000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is why now is a great time to solve it correctly",
+      "createdAt": "2026-12-15T15:04:38.124000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "One option would be to use SMT nullifiers",
+      "createdAt": "2026-12-15T15:06:30.722000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Aren't pre-populating a contract storage easier?",
+      "createdAt": "2026-12-15T15:09:24.557000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes that can work",
+      "createdAt": "2026-12-15T15:09:46.233000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But this introduces some synchrony requirements",
+      "createdAt": "2026-12-15T15:10:26.385000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It’s effectively a data migration",
+      "createdAt": "2026-12-15T15:10:44.900000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It is indeed. This why I said that I'm not sure we did that before",
+      "createdAt": "2026-12-15T15:13:19.066000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ok let’s give this some more thought",
+      "createdAt": "2026-12-15T15:17:15.492000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "What if we could solve this by introducing versioned XMSS public keys?\n\nAn XMSS public key consists of two parts: root and P. The latter is a pseudorandom public parameter derived from the secret seed. I’m not a cryptographer, but I wonder if we could borrow a byte or two from P to encode a key version, or extend it by a couple of bytes without compromising security.\n\nThe current CL spec already compares the full public key (root || P), so keys with the same root but different P values would be treated as distinct keys identifying different validators.\n\nThe version might also be useful for any future migrations or other cases where we want to separate key spaces.\n\nIf that's feasible, we could enforce the following:\n- The EIP-8483 registration contract only accepts v0 XMSS keys. This can be checked directly on the EL. Just one extra check to the contract\n- At I*, all migrating validators switch to their registered v0 XMSS keys.\n- The new deposit contract, activated at I*, only accepts v1 and above for initial registrations. Top-ups are allowed for any key version.\n\nThis would give us two disjoint key spaces by construction. The deposit contract could start with an empty state and still guarantee that no migrated key can ever be registered again.\n\nWdyt?",
+      "createdAt": "2026-12-15T15:51:34.197000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we can add versions to the validator structure itself if we need them now",
+      "createdAt": "2026-12-15T16:19:28.910000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I like this idea",
+      "createdAt": "2026-12-15T16:21:45.443000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Let's do it then! No data migration then",
+      "createdAt": "2026-12-15T16:24:29.271000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And we will be able to see OG leanXMSS keys lol",
+      "createdAt": "2026-12-15T16:24:54.056000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "wen OG claimable NFT's 😅",
+      "createdAt": "2026-12-15T16:25:36.814000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> WDYT?",
+      "createdAt": "2026-12-15T16:27:18.629000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@774033563732541451> can you chime in?",
+      "createdAt": "2026-12-15T16:33:07.856000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We have some stuff regarding registration contract here",
+      "createdAt": "2026-12-15T16:33:26.759000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This",
+      "createdAt": "2026-12-15T16:33:32.287000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think we need to explore the feasability of the construction a little more regarding the domain seperation of keyspace as using the (pubkey, vrf) may require a bunch of grinding / be infeasible. However I think this is a technicality and the broad idea is sound. We may need to seperate using the leaf 0 pubkey for example.",
+      "createdAt": "2026-12-15T16:34:34.106000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I don't have strong feelings about this, but if I were to do this with versions I'd do it on the CL. The contract does not care at all about the CL version. At the I fork we onboard all existing preregistered validators as v0, and any new validator as v1. However, even this is tricky given that we will consume only finalized pq-regs",
+      "createdAt": "2026-12-15T16:36:58.881000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "At any rate you guys can do whatever you want on the deposit contract, but don't change the PQ-reg one, this would lead to more gaslighting, freezing that contract is P0 and if people are not happy with its form they should at this point quickly be (very) vocal or just let it go, delaying this freezing will delay PQ and the clock is already ticking",
+      "createdAt": "2026-12-15T16:38:34.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "would a simple additional check of the key version be acceptable?",
+      "createdAt": "2026-12-15T16:47:41.208000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I dislike the hack of using bytes of the key, we have now to deal with the stupid withdrawal prefix and this seems to me like that",
+      "createdAt": "2026-12-15T16:48:31.273000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if we were to put this in the CL or as an extra parameter in the contract I'd feel better.",
+      "createdAt": "2026-12-15T16:48:49.044000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "at any rate, I would strongly prefer that the PQ-registration contract is considered final and not open Pandora's box by tying it to the Izar deposit contract",
+      "createdAt": "2026-12-15T16:49:25.453000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm actually not sure if using bytes of the leaf would work as the key is small (20 bytes) and as such collision resitance is only 80 bits.",
+      "createdAt": "2026-12-15T16:51:07.143000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And using a constraint on the bytes of pub key is probably impractical because you have to generate the full merkle tree / key before you even know if its valid.",
+      "createdAt": "2026-12-15T16:52:46.508000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think a version prefix may be a more practical solution",
+      "createdAt": "2026-12-15T16:53:08.432000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "However this would mean that the same pubkey could register under different versions",
+      "createdAt": "2026-12-15T16:53:57.983000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We may be able to implement some grinding based",
+      "createdAt": "2026-12-15T16:59:54.253000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Throwing a different idea out there. At the I\\* fork a coallition of pools can collaborate to create a EL contract that acts as a map of all existing pubkeys already on the CL. pool deposit contracts first check this contract before submitting to the deposit contract that has the pubkey -> withdrawl address mapping for new validators.",
+      "createdAt": "2026-12-15T17:12:07.999000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Another solution... have the registery populated at the end of the block when pre-registrations are drained during the system call. No changes to 8483 required.",
+      "createdAt": "2026-12-15T17:26:56.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "dgusakov",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Wouldn't it affect registration contract?",
+      "createdAt": "2026-12-15T18:24:55.432000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "No it wouldn't effectively it would work as follows at the end of a block when the queue drain mechanism has been activated:\n\n1. system call -> 8483::drain\\_events() -> List[PQPreregistration]\n2. extact\\_pubkeys(List[PQPreregistration]) -> List[Pubkey] -> system call -> deposit\\_contract::persist\\_pubkeys(List[Pubkey])",
+      "createdAt": "2026-12-15T18:36:01.485000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Admittedly not the cleanest design but it works",
+      "createdAt": "2026-12-15T18:36:35.925000+00:00",
+      "attachments": []
+    }
+  ]
+}

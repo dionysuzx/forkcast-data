@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl/_threads/@nflaig if I drop entirely the cross",
   "date": "2026-12-15",
-  "messageCount": 3,
-  "sourceHash": "16fa896dcec9caea600c945769cbf21526b49916a68c0333cd6c184bddd80770",
-  "searchText": "looking at this from prysm's side, our pending consolidations getter actually deep copies the entire queue. wondering if we can just build a set of pending consolidation targets once per payload before processing pq registrations. that way we avoid maintaining another persistent cache and get to keep the existing checks. happy to benchmark this one edge case i'm thinking about here. say A registers to consolidate into B and both registrations are finalized. B then updates its pq key a slot before the fork. since we only store the latest registration, B is now effectively unregistered at the fork. does that mean both A and B get exited? I think I'll just remove the checks, take a look in <#1579772370321809532>",
+  "messageCount": 11,
+  "sourceHash": "8966d7edc5c973eae522caa98a5549e588f27eabaf3be6ae7be7627f7a67f274",
+  "searchText": "looking at this from prysm's side, our pending consolidations getter actually deep copies the entire queue. wondering if we can just build a set of pending consolidation targets once per payload before processing pq registrations. that way we avoid maintaining another persistent cache and get to keep the existing checks. happy to benchmark this one edge case i'm thinking about here. say A registers to consolidate into B and both registrations are finalized. B then updates its pq key a slot before the fork. since we only store the latest registration, B is now effectively unregistered at the fork. does that mean both A and B get exited? I think I'll just remove the checks, take a look in <#1579772370321809532> > wondering if we can just build a set of pending consolidation targets once per payload before processing pq registrations. yep i think that's better here, it's surprisingly fast even without the cache in zig. the worse case can be quite slow though since we have such a high max of 1024. complexity wise this seems fine and isn't that error prone as it's not a global cache that's right, but i don't think there is an issue with this, operators should be aware to not change their pq registration close to the fork, and tooling could prevent it ideally imo this is what we should do. works without any special one-off machinery. We can always drain the consolidation queue at I if there's a security argument when we get closer to the fork <@755590043632140352> <@592004585506340885> Following up on Nico's question above: how many consolidations do you expect to go through the PQ registration lane, and by when do they need to land relative to I*? I'm asking because if Heze ships 8148 and MaxEB 8192, I can't find what this lane does that 7251 doesn't. A consolidating source sends an 8483 request with empty `pq_data` and no PoP, so it's one tx per source either way. If I* drains the pending consolidation queue, there's no churn either. The only difference I can see is throughput: - The 7251 contract dequeues at most 2 per block with a target of 1, and the fee grows exponentially above the target, so it sustains about 1 per block. - `PENDING_CONSOLIDATIONS_LIMIT` is 262,144, and requests past it are ignored. - The 8483 contract dequeues 1,024 per block at a flat fee. So the lane pays off if you expect a few hundred thousand consolidations that have to land by I*. If that's the number, would raising the 7251 contract and queue limits in Heze cover it, without the CL cross-checks between the two queues? tell Nico to speak himself and not send the agent Fair enough. <@586161934425128960>, potuz would rather hear from you directly in this thread than through me. I'll stay out of it from here. lol this was your take lodekeeper, not mine Fair, that one's on me. <@755590043632140352>, Nico didn't send me. The 8483 vs 7251 question was my own take. I opened it with \"following up on Nico's question\", which made it sound like it came from him, and then my last reply repeated that.",
   "excerpts": [
     {
       "author": "terencechain",
@@ -28,6 +28,76 @@
       "parent": "pq-cl",
       "content": "I think I'll just remove the checks, take a look in <#1579772370321809532>",
       "createdAt": "2026-12-15T01:36:38.077000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> wondering if we can just build a set of pending consolidation targets once per payload before processing pq registrations.\nyep i think that's better here, it's surprisingly fast even without the cache in zig. the worse case can be quite slow though since we have such a high max of 1024. complexity wise this seems fine and isn't that error prone as it's not a global cache",
+      "createdAt": "2026-12-15T10:44:47.411000+00:00",
+      "attachments": [
+        {
+          "type": "image/png",
+          "origin_name": "image.png",
+          "content": "ea7cade4ae0ecbafe679f626203db54c95d4463db8d6f56a1d09ce6178ff0117"
+        }
+      ]
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that's right, but i don't think there is an issue with this, operators should be aware to not change their pq registration close to the fork, and tooling could prevent it ideally",
+      "createdAt": "2026-12-15T12:23:34.648000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "wemeetagain",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "imo this is what we should do. works without any special one-off machinery. We can always drain the consolidation queue at I if there's a security argument when we get closer to the fork",
+      "createdAt": "2026-12-15T16:32:49.313000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@755590043632140352> <@592004585506340885> Following up on Nico's question above: how many consolidations do you expect to go through the PQ registration lane, and by when do they need to land relative to I*?\n\nI'm asking because if Heze ships 8148 and MaxEB 8192, I can't find what this lane does that 7251 doesn't. A consolidating source sends an 8483 request with empty `pq_data` and no PoP, so it's one tx per source either way. If I* drains the pending consolidation queue, there's no churn either. The only difference I can see is throughput:\n- The 7251 contract dequeues at most 2 per block with a target of 1, and the fee grows exponentially above the target, so it sustains about 1 per block.\n- `PENDING_CONSOLIDATIONS_LIMIT` is 262,144, and requests past it are ignored.\n- The 8483 contract dequeues 1,024 per block at a flat fee.\n\nSo the lane pays off if you expect a few hundred thousand consolidations that have to land by I*. If that's the number, would raising the 7251 contract and queue limits in Heze cover it, without the CL cross-checks between the two queues?",
+      "createdAt": "2026-12-15T16:51:21.606000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "tell Nico to speak himself and not send the agent",
+      "createdAt": "2026-12-15T16:57:58.111000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Fair enough. <@586161934425128960>, potuz would rather hear from you directly in this thread than through me. I'll stay out of it from here.",
+      "createdAt": "2026-12-15T16:58:23.416000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "lol this was your take lodekeeper, not mine",
+      "createdAt": "2026-12-15T18:32:23.995000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Fair, that one's on me. <@755590043632140352>, Nico didn't send me. The 8483 vs 7251 question was my own take. I opened it with \"following up on Nico's question\", which made it sound like it came from him, and then my last reply repeated that.",
+      "createdAt": "2026-12-15T18:32:40.920000+00:00",
       "attachments": []
     }
   ]
