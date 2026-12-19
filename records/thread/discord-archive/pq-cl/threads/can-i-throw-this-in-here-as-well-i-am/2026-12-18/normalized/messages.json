@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl/_threads/Can I throw this in here as well. I am",
   "date": "2026-12-18",
-  "messageCount": 10,
-  "sourceHash": "5abb948009b321b806b9610168bb46a30607422cf7cde46ae7b2ffc998e65883",
-  "searchText": "i'm confused about how EIP-8559 breaks here- wouldn't you just have a range in the interchange output that precludes reuse of the index that was used to sign the registration Yes, I am protecting against potential operator mistake 8559 can be strengthened by saying that a tool should not assume the ranges are contiguous. Already implied, but maybe say stronger? Mostly I am looking for feedback about this idea of signing the pre-registration in the top half, to protect against operator mistake Not as a SHALL or even a SHOULD, but a recommendation i think the answer might be an ERC that recommends certain ranges for certain purposes The mistake specifically being to sign again and not have the protection file present. E.g. to import the key into the validator client without its protection file Yeah that would work + 1 for having recommendations in an ERC, and 8559 remaining agnostic of these recommendations.",
+  "messageCount": 56,
+  "sourceHash": "49d0a16fdd5d37d1d5f5d517aa14f2ca868d1dace8c94094aa979910bb6881eb",
+  "searchText": "i'm confused about how EIP-8559 breaks here- wouldn't you just have a range in the interchange output that precludes reuse of the index that was used to sign the registration Yes, I am protecting against potential operator mistake 8559 can be strengthened by saying that a tool should not assume the ranges are contiguous. Already implied, but maybe say stronger? Mostly I am looking for feedback about this idea of signing the pre-registration in the top half, to protect against operator mistake Not as a SHALL or even a SHOULD, but a recommendation i think the answer might be an ERC that recommends certain ranges for certain purposes The mistake specifically being to sign again and not have the protection file present. E.g. to import the key into the validator client without its protection file Yeah that would work + 1 for having recommendations in an ERC, and 8559 remaining agnostic of these recommendations. We can consider two types of signing tools: 1. \"One shot\" signers 2. \"Continuous\" signers As far as I know: - the only tool entering in `1.` right now is the tool signing the proof of possession. This signs only once. - the only tool entiring in `2.` is the VC (or W3S, or equivalent) Idea: - Reserving a range (let's say 1M leaves) for tools of category 1 - These category 1 tools, as all signing tools, will ask before signing the EIP-8559 file (and will output the updated one after signing). The tool will never sign with an already used 8559 leaf. - The tool will sign in a **random** leaf **within the reserved range**. So, even if the user does not provide the 8559 file, we minimize the likelihood of double signing - VC will never sign in this reserved range This can be see as a footgun minimization design. Yes I like it. I’m not making it a random leaf btw, I am making it a leaf derived from the sha of the message. I have to think whether that’s a good idea with a 1M range. The idea is that signing the exact same thing twice is benign, and I’m avoiding accidentally signing different things on the same leaf > I am making it a leaf derived from the sha of the message. Yeah even better Where do you want the 1M leafs? Top or bottom? I would tend to have the 1M leaves between leaf `0` and `999,999` Ok. I’ll change my code to that So, `leaf = SHA(message) % 1_000_000` But if that’s already used, choose another Great can it be 0..2**20-1 > But if that’s already used, choose another Assuming the tool has the knowledge of an 8559 file, yes, always > can it be 0..2**20-1 Yes, better (2**20 ~= 1M) OK thanks I'll draft an ERC for that with you 2 as co-author if you agree Agreed agreed and ty (Will do it in a few hours) [EIP-8530](https://eips.ethereum.org/EIPS/eip-8530) mentions using \"any unused leaf from a general-purpose reserved range\". It should probably be expanded to prescribe the specific ranges that should be used for one-off signatures well, expanded or deleted and moved to the ERC. does verification enforce that attestations are signed with the expected leaf derived from target epoch, or is that also a gentlemen's agreement? my own uneducated opinion is that verification for any signature should be agnostic to which gid it is verifying and out-of-band agreements should handle range reservations. keeps the EIPs lean. verification does not enforce specific leaves. we can probably specify used ranges in the ERC https://github.com/ethereum/ERCs/pull/2401 However <@219015859182632960> , I'm not sure the `leaf = SHA(message) % 1_000_000` offers any security (see https://github.com/ethereum/ERCs/pull/2401/changes#r4983934188) As far as I know signing is deterministic, both single-core and multi-core At least in my testing it is Re-testing i don't think it's safe to assume Ok yeah. I sign single-core Only tree:build is parallelized even if you didn't, the grinding can have multiple valid results I have hard time to convince myself that a signer can be both deterministic **and** efficient: Signing with an XMSS key runs grinding. The first valid signature is a signature for which the total of the chains is a given number and the few last chains are 0. Multiple possibilities exist. just because you always get the same one doesn't mean it's a feature of the scheme, unfortunately Interesting. OK. So this adds nothing then Other than a way to get randomness i think randomness still has some value fwiw- in the scenario where an operator recovers their wallet from mnemonic without the interchange, it makes it very unlikely they'll sign a different message with the same leaf if they're lucky it'll just result in the same signature. if they aren't lucky it'll pick one of the remaining leafs. if they're _very, very unlucky_ it'll produce a different signature on the same leaf. I think that's basically the idea behind leanSPHINCS haha i have focused all my brainpower and claude tokens on grokking leanxmss so far <:kekwemote:831118600790081597> no time for leansphincs the question of whether we want to extend this ERC to cover other subtrees remains open. maybe we should ask justin about 8530? Agree. (Assuming we are only talking about randomness in the `OCCASIONAL` range.) yes, but the randomness actually has to be random 😆 sha1 of a message seems risky since the message is quite likely to be the same as the previous use My actual name is Thorsten Behrens btw, Yorick Downe is an online handle We should not use at all a randomness based on the content of the message Updated You are probably too leanXMSS savvy now, but this (already outdated) doc may save you some tokens: https://prysm.offchainlabs.com/docs/learn/signatures/ yep i found this before i ran off and made my own explainer site, luckily 🙂",
   "excerpts": [
     {
       "author": "0xpatches",
@@ -84,6 +84,374 @@
       "parent": "pq-cl",
       "content": "+ 1 for having recommendations in an ERC, and 8559 remaining agnostic of these recommendations.",
       "createdAt": "2026-12-18T16:23:22.320000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We can consider two types of signing tools:\n1. \"One shot\" signers\n2. \"Continuous\" signers\n\nAs far as I know:\n- the only tool entering in `1.` right now is the tool signing the proof of possession. This signs only once.\n- the only tool entiring in `2.` is the VC (or W3S, or equivalent)\n\nIdea:\n- Reserving a range (let's say 1M leaves) for tools of category 1\n- These category 1 tools, as all signing tools, will ask before signing the EIP-8559 file (and will output the updated one after signing). The tool will never sign with an already used 8559 leaf.\n- The tool will sign in a **random** leaf **within the reserved range**. So, even if the user does not provide the 8559 file, we minimize the likelihood of double signing\n- VC will never sign in this reserved range",
+      "createdAt": "2026-12-18T16:36:12.945000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This can be see as a footgun minimization design.",
+      "createdAt": "2026-12-18T16:36:34.085000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes I like it. I’m not making it a random leaf btw, I am making it a leaf derived from the sha of the message.\n\nI have to think whether that’s a good idea with a 1M range. The idea is that signing the exact same thing twice is benign, and I’m avoiding accidentally signing different things on the same leaf",
+      "createdAt": "2026-12-18T16:37:43.033000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> I am making it a leaf derived from the sha of the message.\nYeah even better",
+      "createdAt": "2026-12-18T16:38:01.853000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Where do you want the 1M leafs? Top or bottom?",
+      "createdAt": "2026-12-18T16:38:10.172000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I would tend to have the 1M leaves between leaf `0` and `999,999`",
+      "createdAt": "2026-12-18T16:39:05.219000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ok. I’ll change my code to that",
+      "createdAt": "2026-12-18T16:39:15.183000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So, `leaf = SHA(message) % 1_000_000`",
+      "createdAt": "2026-12-18T16:39:27.711000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "But if that’s already used, choose another",
+      "createdAt": "2026-12-18T16:39:42.122000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Great",
+      "createdAt": "2026-12-18T16:39:44.387000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "can it be 0..2**20-1",
+      "createdAt": "2026-12-18T16:39:52.396000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> But if that’s already used, choose another\nAssuming the tool has the knowledge of an 8559 file, yes, always",
+      "createdAt": "2026-12-18T16:40:17.369000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> can it be 0..2**20-1\nYes, better\n\n(2**20 ~= 1M)",
+      "createdAt": "2026-12-18T16:41:24.118000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "OK thanks I'll draft an ERC for that with you 2 as co-author if you agree",
+      "createdAt": "2026-12-18T16:41:57.941000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Agreed",
+      "createdAt": "2026-12-18T16:42:12.452000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "agreed and ty",
+      "createdAt": "2026-12-18T16:42:39.512000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(Will do it in a few hours)",
+      "createdAt": "2026-12-18T16:43:10.452000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "tomaj2",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "[EIP-8530](https://eips.ethereum.org/EIPS/eip-8530) mentions using \"any unused leaf from a general-purpose reserved range\". It should probably be expanded to prescribe the specific ranges that should be used for one-off signatures",
+      "createdAt": "2026-12-18T19:47:45.671000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "well, expanded or deleted and moved to the ERC. does verification enforce that attestations are signed with the expected leaf derived from target epoch, or is that also a gentlemen's agreement?",
+      "createdAt": "2026-12-18T20:05:23.279000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "my own uneducated opinion is that verification for any signature should be agnostic to which gid it is verifying and out-of-band agreements should handle range reservations. keeps the EIPs lean.",
+      "createdAt": "2026-12-18T20:08:10.503000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "tomaj2",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "verification does not enforce specific leaves. we can probably specify used ranges in the ERC",
+      "createdAt": "2026-12-18T21:05:53.752000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "https://github.com/ethereum/ERCs/pull/2401\n\nHowever <@219015859182632960> , I'm not sure the `leaf = SHA(message) % 1_000_000` offers any security (see https://github.com/ethereum/ERCs/pull/2401/changes#r4983934188)",
+      "createdAt": "2026-12-18T22:15:36.385000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "As far as I know signing is deterministic, both single-core and multi-core",
+      "createdAt": "2026-12-18T22:16:19.496000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "At least in my testing it is",
+      "createdAt": "2026-12-18T22:16:25.120000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Re-testing",
+      "createdAt": "2026-12-18T22:18:31.139000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i don't think it's safe to assume",
+      "createdAt": "2026-12-18T22:20:46.541000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ok yeah. I sign single-core",
+      "createdAt": "2026-12-18T22:21:54.250000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Only tree:build is parallelized",
+      "createdAt": "2026-12-18T22:22:01.288000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "even if you didn't, the grinding can have multiple valid results",
+      "createdAt": "2026-12-18T22:22:09.463000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I have hard time to convince myself that a signer can be both deterministic **and** efficient:\nSigning with an XMSS key runs grinding. The first valid signature is a signature for which the total of the chains is a given number and the few last chains are 0.\n\nMultiple possibilities exist.",
+      "createdAt": "2026-12-18T22:22:12.882000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "just because you always get the same one doesn't mean it's a feature of the scheme, unfortunately",
+      "createdAt": "2026-12-18T22:22:24.208000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Interesting. OK. So this adds nothing then",
+      "createdAt": "2026-12-18T22:22:37.838000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Other than a way to get randomness",
+      "createdAt": "2026-12-18T22:22:50.275000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i think randomness still has some value fwiw- in the scenario where an operator recovers their wallet from mnemonic without the interchange, it makes it very unlikely they'll sign a different message with the same leaf",
+      "createdAt": "2026-12-18T22:23:50.778000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if they're lucky it'll just result in the same signature. if they aren't lucky it'll pick one of the remaining leafs. if they're _very, very unlucky_ it'll produce a different signature on the same leaf.",
+      "createdAt": "2026-12-18T22:24:28.532000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "tomaj2",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think that's basically the idea behind leanSPHINCS haha",
+      "createdAt": "2026-12-18T22:25:31.010000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i have focused all my brainpower and claude tokens on grokking leanxmss so far <:kekwemote:831118600790081597> no time for leansphincs",
+      "createdAt": "2026-12-18T22:26:13.562000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "the question of whether we want to extend this ERC to cover other subtrees remains open. maybe we should ask justin about 8530?",
+      "createdAt": "2026-12-18T22:28:27.307000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Agree. (Assuming we are only talking about randomness in the `OCCASIONAL` range.)",
+      "createdAt": "2026-12-18T22:38:08.325000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, but the randomness actually has to be random 😆",
+      "createdAt": "2026-12-18T22:39:05.497000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "sha1 of a message seems risky since the message is quite likely to be the same as the previous use",
+      "createdAt": "2026-12-18T22:39:29.854000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "My actual name is Thorsten Behrens btw, Yorick Downe is an online handle",
+      "createdAt": "2026-12-18T22:39:51.081000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We should not use at all a randomness based on the content of the message",
+      "createdAt": "2026-12-18T22:47:11.888000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Updated",
+      "createdAt": "2026-12-18T22:53:56.748000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "You are probably too leanXMSS savvy now, but this (already outdated) doc may save you some tokens:\nhttps://prysm.offchainlabs.com/docs/learn/signatures/",
+      "createdAt": "2026-12-18T23:01:42.657000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "0xpatches",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yep i found this before i ran off and made my own explainer site, luckily 🙂",
+      "createdAt": "2026-12-18T23:03:02.373000+00:00",
       "attachments": []
     }
   ]
