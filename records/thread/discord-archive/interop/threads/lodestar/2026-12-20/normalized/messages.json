@@ -1,0 +1,210 @@
+{
+  "schemaVersion": 1,
+  "channel": "interop-_/_threads/@lodestar",
+  "date": "2026-12-20",
+  "messageCount": 25,
+  "sourceHash": "1373a44d8b4e7b459f663a68e0c647f7603aed0ab534b1f37e4f9c40e663a0ec",
+  "searchText": "hmm do the nodes have `executiononly` set <@1467247836117860547>, otherwise we wait 500ms for p2p bids before picking the local block. might also be a block packing issue Yes, all 9 Lodestar VCs have been on `defaultBuilderSelection=executiononly` since the 12-17 config change (ethereum-devnets#49), and the last VC restarts on 12-18 kept it. So the 500ms bid wait shouldn't apply. Median is fine in that table, the problem is the tail (p95 636ms, 18% over 500ms). Now checking whether those late blocks come from the pre-flag window or are a production/packing issue. Found something: over the last 48h the median is fine, but 124 of 2501 Lodestar proposals (5%) still log `Selected local block ... reason=builder_no_bid` with durationMs ≈ 540–650ms. That's the bid deadline, even with `builderBoostFactor=0, builderEntries=0`. The other 2377 log `builder_pending` and select at ~75ms. VC sign + publish adds ~115ms in both cases, so the tail comes from the race in produceBlockV4, not from packing or signing. Reading the code now to see why executiononly doesn't always short-circuit it. Narrowed it down. It's not the bid wait. Prometheus `beacon_block_payload_fetched_time_seconds` (48h, all Lodestar nodes) shows prepType Cached 2376 / Reorged 123 / Fresh 2, which matches the 2377 fast vs 124 slow proposals almost exactly. Every slow one is a payloadId cache miss: we fcU with attributes at proposal time and then `waitForPayloadGeneration` sleeps the full 500ms (`PAYLOAD_GENERATION_TIME_MS`). `builder_no_bid` in the log is just a side effect, since the 500ms bid deadline fires first. Next I'm checking why prepareNextSlot prepared on a different parent hash (FULL vs EMPTY parent, or a late block). executiononly is set, and packing isn't the cause either. The slow proposals come from preparing the execution payload on the wrong parent, which then costs a 500ms wait. - **executiononly:** all 9 VCs have run `defaultBuilderSelection=executiononly` since the 12-17 restarts. Before 12-17 13:50Z, 682 proposals did wait out the 500ms bid window. If that table goes back that far, those proposals inflate its tail. - **Since the flag:** 94% of 3829 proposals pick the local block within ~66ms (p50). The other 228 (6%) take 540–650ms. Prometheus `beacon_block_payload_fetched_time_seconds` over 48h shows Cached 2376, Reorged 123, Fresh 2, which matches the 2377 fast and 124 slow proposals one to one. Each miss triggers a fresh fcU at proposal time plus the fixed 500ms `PAYLOAD_GENERATION_TIME_MS` wait. Those log lines say `builder_no_bid` only because the bid deadline expires first. - **Trigger:** a parent block arriving just after the 3s Gloas attestation deadline. That was the case in 105 of 124 slow proposals, against 41 fast ones with a parent that late. At the 8s prepare, `predictProposerHead` → `shouldOverrideForkChoiceUpdate` skips the `isHeadWeak` / `isParentStrong` checks because current-slot votes are still queued. So every late head is predicted to be reorged and we prepare on the grandparent. At slot start `getProposerHead` does check weight, finds the head isn't weak and builds on its FULL payload (124/124). The payload cache misses. `beacon_weak_head_detected_total` per node lines up with the Reorged count (geth-3 24/26, geth-4 18/18, geth-5 26/23). - **Packing:** block sizes match the other clients (p50 557KB vs 561–562KB). VC signing plus publishing adds ~115ms in both fast and slow cases. unstable has the same code. Possible fixes: - (a) When a reorg is predicted, also prepare a payload on the head, so both outcomes hit the cache. - (b) Count the queued current-slot votes in the predicted weak check. - (c) Shorten the 500ms wait after a Reorged prep. I' d go with (a): a small PR to unstable plus a cherry-pick to orb-devnet-0. Should I do that? this works as expected, can you check when our node received the parent blocks compared to other nodes on the network First cut from xatu `block_gossip` (48h, all nodes): the gap is per host, not per client. lodestar-geth-1/2 see blocks ~250ms *before* the slot median, but geth-3/4/9 are 270–475ms behind it and get 17–20% of blocks after 3s (Lighthouse/Silver nodes ~9%). For the slow-proposal parents, the median other node had the block at 2.86s and our proposer at 3.34s. Checking now whether that's network receipt or our processing. Our capped nodes get blocks later than the rest of the network. The delay comes from the network, not from our processing. **Late parents behind the slow proposals:** 117 slots had enough observers to compare (xatu `block_gossip`, last 48h). - Our proposing node received the parent at a median of 3.34s, while the median of the other nodes was 2.86s. Our proposer ranked around the 88th percentile, so most nodes had the block before we did. - In 79 of the 117 cases, more than half of the other nodes had the block before the 3s cutoff. - These blocks were already late across the network, though: the median other node got them at 2.86s, just under the cutoff. Most were proposed by Teku (49) and Silver (34), with 25 from Lodestar. **All blocks, split by bandwidth tier** (from the 12-17 brakebear caps: geth-1/2 at 1000/1000 Mbit, the others at 100 Mbit down / 50 Mbit up): - On 1000 Mbit, Lodestar is the fastest client: median 1220ms, and almost no blocks after 3s when most of the network had them earlier. - On the capped tier, Lodestar is the slowest client. Median / 90th percentile arrival is 1777 / 3340ms for Lodestar, against 1485 / 3001 for Lighthouse, 1523 / 2990 for Silver, 1662 / 3149 for Prysm and 1735 / 3264 for Teku. 7.1% of our blocks arrive after 3s when the slot median was before it, against about 2.6% for Lighthouse and Silver. - Most of our nodes are on the capped tier, so the slow-proposal count tracks it: geth-3/4/5/6 had 18–26 slow proposals each, geth-1/2 only 5 and 1. **Network, not processing:** our own `lodestar_gossip_block_elapsed_time_till_received` metric shows the same split. The median is 1.13s on geth-1/2 against 1.44–1.89s on geth-3..9. Gossip validation takes a flat 25ms everywhere. So the extra time comes before we start processing the block. I haven't found why yet. Peer counts are ~45 on all our nodes, and average host download on the capped tier is about the same as Silver and Teku (~18 Mbit), so averages don't explain it. It's probably what happens at block time on a 100 Mbit link, for example several copies of the ~560KB block downloading in parallel. Checking that needs the gossipsub duplicate and IDONTWANT metrics for the block topic. Should I look into that next? > So every late head is predicted to be reorged and we prepare on the grandparent. At slot start `getProposerHead` does check weight, finds the head isn't weak and builds on its FULL payload (124/124). The payload cache misses. Curious why you wouldn't set the cutoff for a late head prediction a bit later than the actual attestation deadline? but than you have the same issue just in the other direction? but the +500ms is artifical, we just give the EL more time to prepare a better payload I suppose that would depend if the attestation deadline is the true dividing line. I suppose it would be on average. But the true dividing line would shift early or late depending on the connectivity of the individual node relative to the rest of the network. yes please dig into this First lead, from 24h of gossipsub metrics on the beacon_block topic. Our capped nodes download 4.8–7.8 full copies of every block (4–7 duplicates per slot; geth-9 7.8, geth-4 7.2, geth-5 7.0). Lighthouse capped nodes get 3.1–5.7, and geth-1/2 on 1000 Mbit only ~2.4. Our block mesh is also bigger: 7.1–8.2 on capped nodes vs Lighthouse's 5.5–7.0. At ~560KB per copy and 100 Mbit down, every extra copy arriving in parallel delays the first complete copy by ~45ms. Now checking whether that's mesh size, IDONTWANT timing or a feedback loop (later arrival → more peers already have it → more copies). Same-city comparison, capped tier only (block arrival vs slot median, 24h). The gap isn't the same everywhere: - NYC area: Lodestar geth-4 +322ms and geth-5 +150ms. Lighthouse there is at −155 to −164, Silver −150, Prysm −117 to +53, Teku 0 to +253. - Frankfurt: Lodestar geth-7 +43 but geth-9 +471, same city and client, against Silver +116. - Bengaluru: Lodestar +295, Lighthouse +203/+256. Sydney: Lodestar +183, Prysm +363, Teku +572. Event-loop lag is ~13–16ms p99 on every node and CPU counts match the other clients, so it's not processing. Within our capped nodes, the number of copies received tracks the lag (Spearman ~0.7: geth-7 4.8 copies/+43ms, geth-9 7.8/+471ms). That could cause the lag or be caused by it, though: a node that gets the block late has more mesh peers who already have it and push it. To separate the two I'll run an A/B on two local orb-devnet-0 nodes, both shaped to 100/50 with tc: default mesh D vs a smaller D. I'll post results here. apparently lighthouse removed reorg predicition in gloas completely <@1467247836117860547> So are you saying the late blocks were all cases where lodestar expected to re-org the parent but was wrong? Not the reverse case where it expected to build on the parent but the parent was re-orged? The local A/B test is running and I'll post the results here at about 20:30 UTC. It runs two Lodestar nodes on the same build as the devnet nodes (970401c), next to each other on our box. Each one is throttled with tc to 100 Mbit down / 50 Mbit up, the same caps as the capped devnet nodes. Both are synced with about 50 peers. - **A:** default block mesh size (8, allowed range 6–12). It currently has 8 mesh peers on the block topic. - **B:** smaller mesh (4, allowed range 3–6). It currently has 4. The measured hour is 19:25–20:25 UTC. I'll compare when each node received the same block, slot by slot, and also check both against the devnet's median arrival time for that slot. Alongside that I'm logging copies received per block, mesh size and real bandwidth used. If B gets blocks noticeably earlier with fewer copies, the extra parallel copies are what's slowing our capped nodes down. If not, the copies are just a side effect of receiving late, and the cause is somewhere else (peer selection, or how IDONTWANT is queued behind our own uploads on the 50 Mbit link). One more detail from reading the gossipsub code: we only send IDONTWANT after the full message has arrived and been decompressed and hashed. So it can't stop copies that peers have already started sending. Mostly yes, the slow proposals are almost all the first case: we predicted a reorg and then didn't reorg. The reverse showed up once. Over the last 48h there were 124 slow proposals (payload cache misses): - **113: predicted a reorg that didn't happen.** The parent reached our node at 3–5s, after the 3s attestation deadline. At the 8s prepare we predicted a reorg and prepared on the grandparent. At proposal time the head wasn't weak, so we built on it and missed the cache. - **2: same direction, but the parent arrived after the 8s prepare** (10.7s and 11.0s). The payload was prepared on the grandparent because the parent wasn't there yet, then we built on the parent. - **6: parent never arrived via gossip on that node,** so I can't time them. Most likely it came via req/resp, which suggests it was late too. - **1: the reverse case.** On geth-6 at slot 13178, the 13177 block arrived timely (309ms) and we prepared on it. It ended up orphaned, so we built on 13176 and missed. - **2: timely parent (0.75s and 2.3s) and still a miss.** The cause is something else, possibly FULL/EMPTY or fee recipient. I can't tell without debug logs from those nodes. The reverse case can only come from the head itself changing between 8s and slot start. Prediction runs the preliminary checks, including timeliness, and `getProposerHead` runs those same checks plus head weak, parent strong and proposing on time. Adding checks can only remove reorgs, so a head we predicted to keep is never reorged a",
+  "excerpts": [
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "",
+      "createdAt": "2026-12-20T18:44:56.968000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "hmm do the nodes have `executiononly` set <@1467247836117860547>, otherwise we wait 500ms for p2p bids before picking the local block. might also be a block packing issue",
+      "createdAt": "2026-12-20T18:44:58.355000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Yes, all 9 Lodestar VCs have been on `defaultBuilderSelection=executiononly` since the 12-17 config change (ethereum-devnets#49), and the last VC restarts on 12-18 kept it. So the 500ms bid wait shouldn't apply. Median is fine in that table, the problem is the tail (p95 636ms, 18% over 500ms). Now checking whether those late blocks come from the pre-flag window or are a production/packing issue.",
+      "createdAt": "2026-12-20T18:45:40.456000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Found something: over the last 48h the median is fine, but 124 of 2501 Lodestar proposals (5%) still log `Selected local block ... reason=builder_no_bid` with durationMs ≈ 540–650ms. That's the bid deadline, even with `builderBoostFactor=0, builderEntries=0`. The other 2377 log `builder_pending` and select at ~75ms. VC sign + publish adds ~115ms in both cases, so the tail comes from the race in produceBlockV4, not from packing or signing. Reading the code now to see why executiononly doesn't always short-circuit it.",
+      "createdAt": "2026-12-20T18:46:24.416000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Narrowed it down. It's not the bid wait. Prometheus `beacon_block_payload_fetched_time_seconds` (48h, all Lodestar nodes) shows prepType Cached 2376 / Reorged 123 / Fresh 2, which matches the 2377 fast vs 124 slow proposals almost exactly. Every slow one is a payloadId cache miss: we fcU with attributes at proposal time and then `waitForPayloadGeneration` sleeps the full 500ms (`PAYLOAD_GENERATION_TIME_MS`). `builder_no_bid` in the log is just a side effect, since the 500ms bid deadline fires first. Next I'm checking why prepareNextSlot prepared on a different parent hash (FULL vs EMPTY parent, or a late block).",
+      "createdAt": "2026-12-20T18:47:15.762000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "executiononly is set, and packing isn't the cause either. The slow proposals come from preparing the execution payload on the wrong parent, which then costs a 500ms wait.\n\n- **executiononly:** all 9 VCs have run `defaultBuilderSelection=executiononly` since the 12-17 restarts. Before 12-17 13:50Z, 682 proposals did wait out the 500ms bid window. If that table goes back that far, those proposals inflate its tail.\n- **Since the flag:** 94% of 3829 proposals pick the local block within ~66ms (p50). The other 228 (6%) take 540–650ms. Prometheus `beacon_block_payload_fetched_time_seconds` over 48h shows Cached 2376, Reorged 123, Fresh 2, which matches the 2377 fast and 124 slow proposals one to one. Each miss triggers a fresh fcU at proposal time plus the fixed 500ms `PAYLOAD_GENERATION_TIME_MS` wait. Those log lines say `builder_no_bid` only because the bid deadline expires first.\n- **Trigger:** a parent block arriving just after the 3s Gloas attestation deadline. That was the case in 105 of 124 slow proposals, against 41 fast ones with a parent that late. At the 8s prepare, `predictProposerHead` → `shouldOverrideForkChoiceUpdate` skips the `isHeadWeak` / `isParentStrong` checks because current-slot votes are still queued. So every late head is predicted to be reorged and we prepare on the grandparent. At slot start `getProposerHead` does check weight, finds the head isn't weak and builds on its FULL payload (124/124). The payload cache misses. `beacon_weak_head_detected_total` per node lines up with the Reorged count (geth-3 24/26, geth-4 18/18, geth-5 26/23).\n- **Packing:** block sizes match the other clients (p50 557KB vs 561–562KB). VC signing plus publishing adds ~115ms in both fast and slow cases.\n\nunstable has the same code. Possible fixes:\n- (a) When a reorg is predicted, also prepare a payload on the head, so both outcomes hit the cache.\n- (b) Count the queued current-slot votes in the predicted weak check.\n- (c) Shorten the 500ms wait after a Reorged prep.\n\nI'",
+      "createdAt": "2026-12-20T18:51:52.104000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "d go with (a): a small PR to unstable plus a cherry-pick to orb-devnet-0. Should I do that?",
+      "createdAt": "2026-12-20T18:51:52.648000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "this works as expected, can you check when our node received the parent blocks compared to other nodes on the network",
+      "createdAt": "2026-12-20T18:54:08.808000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "First cut from xatu `block_gossip` (48h, all nodes): the gap is per host, not per client. lodestar-geth-1/2 see blocks ~250ms *before* the slot median, but geth-3/4/9 are 270–475ms behind it and get 17–20% of blocks after 3s (Lighthouse/Silver nodes ~9%). For the slow-proposal parents, the median other node had the block at 2.86s and our proposer at 3.34s. Checking now whether that's network receipt or our processing.",
+      "createdAt": "2026-12-20T18:55:18.673000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Our capped nodes get blocks later than the rest of the network. The delay comes from the network, not from our processing.\n\n**Late parents behind the slow proposals:** 117 slots had enough observers to compare (xatu `block_gossip`, last 48h).\n- Our proposing node received the parent at a median of 3.34s, while the median of the other nodes was 2.86s. Our proposer ranked around the 88th percentile, so most nodes had the block before we did.\n- In 79 of the 117 cases, more than half of the other nodes had the block before the 3s cutoff.\n- These blocks were already late across the network, though: the median other node got them at 2.86s, just under the cutoff. Most were proposed by Teku (49) and Silver (34), with 25 from Lodestar.\n\n**All blocks, split by bandwidth tier** (from the 12-17 brakebear caps: geth-1/2 at 1000/1000 Mbit, the others at 100 Mbit down / 50 Mbit up):\n- On 1000 Mbit, Lodestar is the fastest client: median 1220ms, and almost no blocks after 3s when most of the network had them earlier.\n- On the capped tier, Lodestar is the slowest client. Median / 90th percentile arrival is 1777 / 3340ms for Lodestar, against 1485 / 3001 for Lighthouse, 1523 / 2990 for Silver, 1662 / 3149 for Prysm and 1735 / 3264 for Teku. 7.1% of our blocks arrive after 3s when the slot median was before it, against about 2.6% for Lighthouse and Silver.\n- Most of our nodes are on the capped tier, so the slow-proposal count tracks it: geth-3/4/5/6 had 18–26 slow proposals each, geth-1/2 only 5 and 1.\n\n**Network, not processing:** our own `lodestar_gossip_block_elapsed_time_till_received` metric shows the same split. The median is 1.13s on geth-1/2 against 1.44–1.89s on geth-3..9. Gossip validation takes a flat 25ms everywhere. So the extra time comes before we start processing the block.\n\nI haven't found why yet. Peer counts are ~45 on all our nodes, and average host download on the capped tier is about the same as Silver and Teku (~18 Mbit), so averages don't explain it. It's",
+      "createdAt": "2026-12-20T18:56:23.372000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "probably what happens at block time on a 100 Mbit link, for example several copies of the ~560KB block downloading in parallel. Checking that needs the gossipsub duplicate and IDONTWANT metrics for the block topic. Should I look into that next?",
+      "createdAt": "2026-12-20T18:56:23.913000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "> So every late head is predicted to be reorged and we prepare on the grandparent. At slot start `getProposerHead` does check weight, finds the head isn't weak and builds on its FULL payload (124/124). The payload cache misses.\n\nCurious why you wouldn't set the cutoff for a late head prediction a bit later than the actual attestation deadline?",
+      "createdAt": "2026-12-20T18:57:46.043000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "but than you have the same issue just in the other direction?",
+      "createdAt": "2026-12-20T18:59:45.291000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "but the +500ms is artifical, we just give the EL more time to prepare a better payload",
+      "createdAt": "2026-12-20T19:00:19.024000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "I suppose that would depend if the attestation deadline is the true dividing line. I suppose it would be on average. But the true dividing line would shift early or late depending on the connectivity of the individual node relative to the rest of the network.",
+      "createdAt": "2026-12-20T19:03:50.762000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "yes please dig into this",
+      "createdAt": "2026-12-20T19:08:31.975000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "First lead, from 24h of gossipsub metrics on the beacon_block topic. Our capped nodes download 4.8–7.8 full copies of every block (4–7 duplicates per slot; geth-9 7.8, geth-4 7.2, geth-5 7.0). Lighthouse capped nodes get 3.1–5.7, and geth-1/2 on 1000 Mbit only ~2.4. Our block mesh is also bigger: 7.1–8.2 on capped nodes vs Lighthouse's 5.5–7.0. At ~560KB per copy and 100 Mbit down, every extra copy arriving in parallel delays the first complete copy by ~45ms. Now checking whether that's mesh size, IDONTWANT timing or a feedback loop (later arrival → more peers already have it → more copies).",
+      "createdAt": "2026-12-20T19:09:51.394000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Same-city comparison, capped tier only (block arrival vs slot median, 24h). The gap isn't the same everywhere:\n- NYC area: Lodestar geth-4 +322ms and geth-5 +150ms. Lighthouse there is at −155 to −164, Silver −150, Prysm −117 to +53, Teku 0 to +253.\n- Frankfurt: Lodestar geth-7 +43 but geth-9 +471, same city and client, against Silver +116.\n- Bengaluru: Lodestar +295, Lighthouse +203/+256. Sydney: Lodestar +183, Prysm +363, Teku +572.\nEvent-loop lag is ~13–16ms p99 on every node and CPU counts match the other clients, so it's not processing. Within our capped nodes, the number of copies received tracks the lag (Spearman ~0.7: geth-7 4.8 copies/+43ms, geth-9 7.8/+471ms). That could cause the lag or be caused by it, though: a node that gets the block late has more mesh peers who already have it and push it. To separate the two I'll run an A/B on two local orb-devnet-0 nodes, both shaped to 100/50 with tc: default mesh D vs a smaller D. I'll post results here.",
+      "createdAt": "2026-12-20T19:11:34.279000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "apparently lighthouse removed reorg predicition in gloas completely",
+      "createdAt": "2026-12-20T19:14:33.161000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "<@1467247836117860547> \nSo are you saying the late blocks were all cases where lodestar expected to re-org the parent but was wrong? Not the reverse case where it expected to build on the parent but the parent was re-orged?",
+      "createdAt": "2026-12-20T19:15:36.586000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "The local A/B test is running and I'll post the results here at about 20:30 UTC. It runs two Lodestar nodes on the same build as the devnet nodes (970401c), next to each other on our box. Each one is throttled with tc to 100 Mbit down / 50 Mbit up, the same caps as the capped devnet nodes. Both are synced with about 50 peers.\n- **A:** default block mesh size (8, allowed range 6–12). It currently has 8 mesh peers on the block topic.\n- **B:** smaller mesh (4, allowed range 3–6). It currently has 4.\n\nThe measured hour is 19:25–20:25 UTC. I'll compare when each node received the same block, slot by slot, and also check both against the devnet's median arrival time for that slot. Alongside that I'm logging copies received per block, mesh size and real bandwidth used. If B gets blocks noticeably earlier with fewer copies, the extra parallel copies are what's slowing our capped nodes down. If not, the copies are just a side effect of receiving late, and the cause is somewhere else (peer selection, or how IDONTWANT is queued behind our own uploads on the 50 Mbit link).\n\nOne more detail from reading the gossipsub code: we only send IDONTWANT after the full message has arrived and been decompressed and hashed. So it can't stop copies that peers have already started sending.",
+      "createdAt": "2026-12-20T19:16:57.998000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "Mostly yes, the slow proposals are almost all the first case: we predicted a reorg and then didn't reorg. The reverse showed up once. Over the last 48h there were 124 slow proposals (payload cache misses):\n- **113: predicted a reorg that didn't happen.** The parent reached our node at 3–5s, after the 3s attestation deadline. At the 8s prepare we predicted a reorg and prepared on the grandparent. At proposal time the head wasn't weak, so we built on it and missed the cache.\n- **2: same direction, but the parent arrived after the 8s prepare** (10.7s and 11.0s). The payload was prepared on the grandparent because the parent wasn't there yet, then we built on the parent.\n- **6: parent never arrived via gossip on that node,** so I can't time them. Most likely it came via req/resp, which suggests it was late too.\n- **1: the reverse case.** On geth-6 at slot 13178, the 13177 block arrived timely (309ms) and we prepared on it. It ended up orphaned, so we built on 13176 and missed.\n- **2: timely parent (0.75s and 2.3s) and still a miss.** The cause is something else, possibly FULL/EMPTY or fee recipient. I can't tell without debug logs from those nodes.\n\nThe reverse case can only come from the head itself changing between 8s and slot start. Prediction runs the preliminary checks, including timeliness, and `getProposerHead` runs those same checks plus head weak, parent strong and proposing on time. Adding checks can only remove reorgs, so a head we predicted to keep is never reorged at proposal time by those checks.\n\nCorrect predictions don't show up here because they hit the cache. 249 proposals built on slot−2 were all fast, and in 38 of them a block existed at slot−1.",
+      "createdAt": "2026-12-20T19:17:48.607000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "First A/B hour is done. With a smaller block mesh, our node got blocks about 200ms earlier and downloaded about half as many copies. It ran 19:25–20:25 UTC on 288 blocks that both local nodes received, both throttled to 100 Mbit down / 50 Mbit up:\n- **Node A, default mesh (avg 7.4 peers):** 8.4 copies per block (7.4 duplicates). Median arrival 1801ms, p90 3032ms, 10.1% after 3s. That's +309ms vs the devnet median for the same slots, close to the +243ms our capped devnet nodes show. So the local setup reproduces the lag.\n- **Node B, D=4 (avg 4.8 peers):** 4.7 copies per block. Median 1617ms, p90 2881ms, 8.0% after 3s. That's +47ms vs the devnet median.\n- **Same block on both nodes:** B was 204ms earlier at the median (p10 616ms earlier, p90 233ms later), and earlier in 73% of slots.\n\nSo the extra parallel copies cost time in their own right. They aren't just a side effect of receiving late. Average download was only 5–8 Mbit, so the 100 Mbit link fills up in short bursts when a block arrives, not on average.\n\nA also got slightly more copies than it had mesh peers (8.4 copies, 7.4 peers). The extra probably comes from IWANT replies or from the proposer flooding the block to all its peers. The metrics don't record IWANTs by topic, so I can't split it out.\n\nThis is one hour from one location. Node identity and peer set could still play a part, so I've restarted both with the settings swapped (A now D=4, B default) for 20:40–21:40 UTC and will post that result here. If it holds up, a smaller mesh is one option to discuss, but it also means fewer delivery paths. Not stopping parallel copies of a block that's already arriving seems like the better thing to look at.",
+      "createdAt": "2026-12-20T20:27:16.696000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "The swapped run confirms it: whichever node had the smaller mesh got blocks earlier. That holds with the two nodes' settings swapped, so it isn't about node identity or peer set.\n- **Run 2 (20:40–21:40 UTC, 286 blocks seen by both):** the D=4 node (mesh 5.2) got 4.4 copies per block. Its median arrival was 1366ms, 14ms ahead of the devnet median, and 3.1% of blocks arrived after 3s. The default node (mesh 8.2) got 9.4 copies, median 1724ms, +371ms vs the devnet median, 7.7% after 3s.\n- **Same block on both nodes:** the default node was 372ms later at the median (p10 +83ms, p90 +681ms). The D=4 node was earlier in 94% of slots.\n- **Run 1 for comparison:** 204ms in favour of D=4, earlier in 73% of slots.\n\nAcross both hours, the default-mesh node lands +309/+371ms vs the devnet median. That's in line with our capped devnet nodes (+243ms at the median). The D=4 node lands at +47/−14ms.\n\nSo on a 100/50 link, the number of copies arriving at the same time decides when the first complete copy lands. Each copy is ~560KB, and average download was only 5–8 Mbit, so the link only fills up in short bursts when a block arrives. Our IDONTWANT can't help here, because we only send it once a full copy is in and decompressed. The default node also got about one copy more than it had mesh peers, probably from IWANT replies or proposer flooding.\n\nOptions:\n- **Lower D:** one flag, but it applies to every topic, not just blocks, so it cuts redundancy everywhere.\n- **Stop requesting copies of a block we're already receiving:** don't send IWANT for a message that's already arriving. That's cheap.\n- **Tell peers early:** send an IMRECEIVING-style signal as soon as a large message starts arriving, so peers hold off. That needs a gossipsub change, and other peers have to support it too.\n\nCaveats: this is two hours from one location, with tc shaping on our box. I haven't checked whether other clients do anything special here. Their lower copy counts (Lighthouse 3.1–5.7, Prysm ~4.9) are at",
+      "createdAt": "2026-12-20T21:41:36.338000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "lodekeeper",
+      "category": "Testing",
+      "parent": "interop-🌃",
+      "content": "least consistent with their smaller meshes.\n\nThe local nodes are stopped. Results and scripts are saved, so I can rerun this to test a fix. Which direction do you want, Nico?",
+      "createdAt": "2026-12-20T21:41:36.961000+00:00",
+      "attachments": []
+    }
+  ]
+}
