@@ -1,0 +1,362 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-cl/_threads/(pubkey, index) cache at izar fork",
+  "date": "2026-12-23",
+  "messageCount": 44,
+  "sourceHash": "e14ddae8f67672e8192591618433a762d64fffebd3b2f7896781c99f872b594e",
+  "searchText": "<@425572898787426305> I think `(pubkey, index)` can still diverge at izar fork, we drop pending deposits with invalid signatures in heze but in izar the `apply_pending_deposit` doesnt check the signature and created a new validator. so different branches can have shifted indices what happens is: 1) apply finalized portion of pending deposits with the BLS pubkey check 2) do the fork 3) finalize a new portion of pending deposits and apply them without the pubkey check which looks fine to me, what edge case am i missing? isn't the problem that two branches can have a different finalized checkpoint in their state at the fork? that was the reaosn why pending registartions don't work, at least I thought so (pubkey, index) cache at izar fork I do think we break the same invariant at gloas (with builder onboarding) and heze (by dropping 0x00 deposits) yes, this must be correct, the branch with a more advanced finality can discard some pending deposits. what if we discard those that has invalid signatures regardless. Leaving those pending deposits that are correct under the old rules also for valid deposits? on A the validator ends up with `compute_legacy_xmss_pubkey(pubkey)`, on B with `compute_deposit_pubkey(pubkey, withdrawal_credentials)`, so index would be same but different key i think in gloas nothing is broken as we don't leave any builder deposits in the pending queue https://github.com/sigp/lighthouse/pull/10569 was how lighthouse resolved the gloas issue (also describes the problem in detail) thanks for bringing this up! i will take a deeper look into this problem how does other client handle this? we don't currently handle this it's only possible by an attack and even then hard to pull of from what I can see we have a pr but it's not merged, it's quite ugly but same for heze and if we have this in izar fork transition too we might need to fix it, especially if it can happen by accident for heze the fix could be as simple as applying the rejection rule to deposits made after heze fork happens ah so you mean if slot is after is in heze? it probably would yeah i think prysm is ok here.. we rebuild the pubkey to index map on every fork upgrade, but now im a little confused, is this a prysm bug / not following the spec correctly you do this for every branch of a block tree? Yes, per branch. The map is rebuilt inside the upgrade function, so each branch that crosses gets its map. We don't share single map across the fork so you only have this at the fork boundary? and then once the fork is finalized you go back to a single global cache? Dont have a global cache. The map lives next to the state and shared by its copies. Then at upgrade or loading from DB we rebuild the map, every branch has its own doesn't it effectively mean that prysm doesn't rely on the (pubkey, index) invariant? For Izar, this might work: - go back to `compute_legacy_xmss_pubkey` instead of `compute_deposit_pubkey`, for validators - re-add the BLS check The BLS check would still prevent frontrunning, which is why we had moved to `compute_deposit_pubkey` (which mixes in the withdrawal credential), so it should be fine to use `compute_legacy_xmss_pubkey`, and then we would have no divergence. We always end up with the output of `compute_legacy_xmss_pubkey` regardless of when a pending deposit is processed (before or after the fork), and invalid BLS deposits would be discarded in all cases. https://github.com/ethereum/consensus-specs/compare/master...ethlabs-org:consensus-specs:work/izar-pending-deposits This is the approach I mentioned above, I think it solves the two divergence issues with Izar mind opening up a PR? https://github.com/ethereum/consensus-specs/pull/6071/changes We could maybe instead keep a single `compute_deposit_pubkey` for both validators and builders and also do the BLS verification for builders (again to avoid the frontrunning problem), not sure what's preferable (for builders it's fine to keep the same flow with the withdrawal credential mixed in the pubkey and no BLS verification, since we don't care about the registry invariant for the builder registry) Yeah I think `compute_validator_deposit_pubkey` & `compute_builder_deposit_pubkey` should be joined into a single function. ok so in both cases do the same thing that `compute_validator_deposit_pubkey` does now, and do BLS verification for both? No, I think it needs to include the withdrawal creds. Like the builder one does. that's the current state, but then it will break the invariant because of this just doing BLS verification isn't enough, there's this other avenue for divergence The only reason to include the withdrawal credential is that we don't do BLS verification though, no? Oh yeah, that is correct. If you check the BLS proof of possession, including withdrawal creds is not needed. That was only added to prevent front-running theft. ok so should I move to BLS verification for both builders and validators, and using `compute_legacy_xmss_pubkey` in both cases? Yes, I believe so.",
+  "excerpts": [
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@425572898787426305> I think `(pubkey, index)` can still diverge at izar fork, we drop pending deposits with invalid signatures in heze but in izar the `apply_pending_deposit` doesnt check the signature and created a new validator. so different branches can have shifted indices",
+      "createdAt": "2026-12-23T10:08:05.413000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "what happens is:\n1) apply finalized portion of pending deposits with the BLS pubkey check\n2) do the fork\n3) finalize a new portion of pending deposits and apply them without the pubkey check\n\nwhich looks fine to me, what edge case am i missing?",
+      "createdAt": "2026-12-23T10:15:07.509000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "isn't the problem that two branches can have a different finalized checkpoint in their state at the fork?",
+      "createdAt": "2026-12-23T10:18:47.328000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that was the reaosn why pending registartions don't work, at least I thought so",
+      "createdAt": "2026-12-23T10:19:29.213000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(pubkey, index) cache at izar fork",
+      "createdAt": "2026-12-23T10:21:35.280000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I do think we break the same invariant at gloas (with builder onboarding) and heze (by dropping 0x00 deposits)",
+      "createdAt": "2026-12-23T10:22:30.764000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, this must be correct, the branch with a more advanced finality can discard some pending deposits. what if we discard those that has invalid signatures regardless. Leaving those pending deposits that are correct under the old rules",
+      "createdAt": "2026-12-23T10:28:03.290000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "also for valid deposits? on A the validator ends up with `compute_legacy_xmss_pubkey(pubkey)`, on B with `compute_deposit_pubkey(pubkey, withdrawal_credentials)`, so index would be same but different key",
+      "createdAt": "2026-12-23T10:29:42.331000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i think in gloas nothing is broken as we don't leave any builder deposits in the pending queue",
+      "createdAt": "2026-12-23T10:29:50.769000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "https://github.com/sigp/lighthouse/pull/10569 was how lighthouse resolved the gloas issue (also describes the problem in detail)",
+      "createdAt": "2026-12-23T10:30:35.219000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "thanks for bringing this up! i will take a deeper look into this problem",
+      "createdAt": "2026-12-23T10:37:41.530000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "how does other client handle this?",
+      "createdAt": "2026-12-23T10:40:41.464000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we don't currently handle this",
+      "createdAt": "2026-12-23T10:47:37.633000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "it's only possible by an attack and even then hard to pull of from what I can see",
+      "createdAt": "2026-12-23T10:48:10.056000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we have a pr but it's not merged, it's quite ugly",
+      "createdAt": "2026-12-23T10:48:32.339000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "but same for heze and if we have this in izar fork transition too we might need to fix it, especially if it can happen by accident",
+      "createdAt": "2026-12-23T10:49:25.780000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "for heze the fix could be as simple as applying the rejection rule to deposits made after heze fork happens",
+      "createdAt": "2026-12-23T10:57:43.457000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ah so you mean if slot is after is in heze? it probably would",
+      "createdAt": "2026-12-23T11:21:04.285000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah",
+      "createdAt": "2026-12-23T11:21:38.063000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i think prysm is ok here.. we rebuild the pubkey to index map on every fork upgrade, but now im a little confused, is this a prysm bug / not following the spec correctly",
+      "createdAt": "2026-12-23T11:29:07.094000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "you do this for every branch of a block tree?",
+      "createdAt": "2026-12-23T11:57:27.776000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes, per branch. The map is rebuilt inside the upgrade function, so each branch that crosses gets its map. We don't share single map across the fork",
+      "createdAt": "2026-12-23T12:06:39.261000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nflaig",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "so you only have this at the fork boundary? and then once the fork is finalized you go back to a single global cache?",
+      "createdAt": "2026-12-23T12:56:26.938000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Dont have a global cache. The map lives next to the state and shared by its copies. Then at upgrade or loading from DB we rebuild the map, every branch has its own",
+      "createdAt": "2026-12-23T13:01:40.543000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "doesn't it effectively mean that prysm doesn't rely on the (pubkey, index) invariant?",
+      "createdAt": "2026-12-23T13:04:52.817000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "For Izar, this might work:\n- go back to `compute_legacy_xmss_pubkey` instead of `compute_deposit_pubkey`, for validators\n- re-add the BLS check\n\nThe BLS check would still prevent frontrunning, which is why we had moved to `compute_deposit_pubkey` (which mixes in the withdrawal credential), so it should be fine to use `compute_legacy_xmss_pubkey`, and then we would have no divergence. We always end up with the output of `compute_legacy_xmss_pubkey` regardless of when a pending deposit is processed (before or after the fork), and invalid BLS deposits would be discarded in all cases.",
+      "createdAt": "2026-12-23T14:08:48.245000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "https://github.com/ethereum/consensus-specs/compare/master...ethlabs-org:consensus-specs:work/izar-pending-deposits",
+      "createdAt": "2026-12-23T17:08:07.726000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is the approach I mentioned above, I think it solves the two divergence issues with Izar",
+      "createdAt": "2026-12-23T17:08:12.687000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "mind opening up a PR?",
+      "createdAt": "2026-12-23T17:16:45.851000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "https://github.com/ethereum/consensus-specs/pull/6071/changes",
+      "createdAt": "2026-12-23T17:53:57.967000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "We could maybe instead keep a single `compute_deposit_pubkey` for both validators and builders and also do the BLS verification for builders (again to avoid the frontrunning problem), not sure what's preferable",
+      "createdAt": "2026-12-23T17:55:20.802000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "(for builders it's fine to keep the same flow with the withdrawal credential mixed in the pubkey and no BLS verification, since we don't care about the registry invariant for the builder registry)",
+      "createdAt": "2026-12-23T17:55:59.984000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yeah I think `compute_validator_deposit_pubkey` & `compute_builder_deposit_pubkey` should be joined into a single function.",
+      "createdAt": "2026-12-23T17:56:40.922000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ok so in both cases do the same thing that `compute_validator_deposit_pubkey` does now, and do BLS verification for both?",
+      "createdAt": "2026-12-23T17:57:04.337000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "No, I think it needs to include the withdrawal creds.",
+      "createdAt": "2026-12-23T17:57:39.504000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Like the builder one does.",
+      "createdAt": "2026-12-23T17:57:44.446000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "that's the current state, but then it will break the invariant because of this",
+      "createdAt": "2026-12-23T17:58:10.100000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "just doing BLS verification isn't enough, there's this other avenue for divergence",
+      "createdAt": "2026-12-23T17:58:31.837000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The only reason to include the withdrawal credential is that we don't do BLS verification though, no?",
+      "createdAt": "2026-12-23T17:59:00.489000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Oh yeah, that is correct.",
+      "createdAt": "2026-12-23T17:59:33.207000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If you check the BLS proof of possession, including withdrawal creds is not needed.",
+      "createdAt": "2026-12-23T17:59:49.314000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "That was only added to prevent front-running theft.",
+      "createdAt": "2026-12-23T18:00:03.883000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ok so should I move to BLS verification for both builders and validators, and using `compute_legacy_xmss_pubkey` in both cases?",
+      "createdAt": "2026-12-23T18:00:39.650000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jtraglia",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes, I believe so.",
+      "createdAt": "2026-12-23T18:00:54.627000+00:00",
+      "attachments": []
+    }
+  ]
+}

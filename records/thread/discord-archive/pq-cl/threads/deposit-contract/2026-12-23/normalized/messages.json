@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl/_threads/Deposit Contract",
   "date": "2026-12-23",
-  "messageCount": 1,
-  "sourceHash": "1c1f41ff39ea8088e1b972c4596700644bf07397b6c02d61d905536ebd760ab9",
-  "searchText": "why was this rejected? sorry if I'm reopening old threads. or a version of that where instead of the map we have the root of all 8483 preregistrations and pools prove absence of a key in that tree before submitting a deposit? feels even more doable now that 8483 registrations stop a while before Izar activates",
+  "messageCount": 16,
+  "sourceHash": "3ec8d51bea10bf3b41275947e18c9e215c36655149022380632a88e7fc8db70d",
+  "searchText": "why was this rejected? sorry if I'm reopening old threads. or a version of that where instead of the map we have the root of all 8483 preregistrations and pools prove absence of a key in that tree before submitting a deposit? feels even more doable now that 8483 registrations stop a while before Izar activates I think there is potential for a coalition of staking pools to deploy a map / registry. It makes the architecture less clean and more fragmented. The question becomes how much coverage do we want the core deposit contract / protocol to achieve. With the current registry proposal we have full coverage and no fragmentation. Could you elaborate on what you mean by the root of all 8483 preregistrations please? 8483 on the EL contract is inherently a queue data structure whereas we want a map for efficient constant time O(1) non-inclusion proofs. I guess I’m not too opinionated on how to implement it, I just take the view of limiting protocol work on the critical path to pq-cl. I thought if a full map was expensive to write onchain, committing the root (computed offchain but verifiable by anyone against a beacon state) would be sufficient. I understand the appeal of full coverage by the 8394 contract but it does seem solvable onchain and out of protocol, in a way that removes the cumbersome guardian systems that Lido is using for instance. Right but we would still need a solution on L1 to cover new validator registrations starting from I* so the registry would still need to exist, it would just need to exist in I* instead of H. Or we revert back to 8205 which requires both an EL contract + CL component. we were able to remove 8205 from the I specs due to the deposit contract registry approach. I think the problem with the beacon state currently is that it does not support non-inclusion proofs. It uses ssz-serialization. Non-inclusion proof requires iterating over the full state for each proof which is O(n) where n is the number of validators. If we could move to pubkey based addressing instead of ssz. I.e. similar to the EL mpt then it could work nicely. Ah I see, I thought the registry was meant to bridge the gap from Heze to Izar only And yes I don’t think we should use the beacon state as is but some commitment that someone could verify against the beacon state, and then make proofs of absence against To separate registration from top-up on EL, we need a list of existing validators. To ensure that a validator is created, we need to verify PoP. These two checks are currently performed on CL. The PoP check will definitely be on EL, we just need to migrate the second one as well, and then we’ll be able to separate registration from top-up on EL. Why is a complete registry needed? Let’s say we created a deposit contract without a registry of old validators. Here’s what it might look like: We also have two methods: create and topup. create checks that it doesn’t know that public key, accepts the deposit, and stores the key in its own storage But what happens if someone calls the create method for an old validator that was originally a BLS validator before the deposit contract was activated and was converted to a PQ validator? Such a transaction will go through, and now the CL will have to figure out what to do with that deposit. Whether to treat it as a top-up instead of a registration, reject it, or issue a refund. We’ll split the checks between the two layers - EL and CL, and end up with a more complex solution with its own edge cases. For pools, this is indeed solvable. We could create a wrapper contract and transfer all the old keys there via a beacon proof. It’ll be fragmented, but it’ll work. But the deposit contract itself will again have a bug/vulnerability/edgecase, and there will still be edge cases to handle on the CL. It doesn’t look like a good, elegant solution. The registry, on the other hand, looks exactly like that kind of solution. It consolidates everything in one place and provides the guarantees that the deposit contract needs. Yep this can work but that would essentially move the registry from the EL to the CL (without the nice atomicity property) and would need to land in H* if we wanted to provide a comprehensive protocol layer solution. In addition we would need to introduce a commitment structure (with pubkey addressing) that the CL doesn’t currently support. On aggregate I don’t think it’s a net reduction in protocol complexity. I think the viable solutions are 8205, refunds or the EL registry. Not sure I quite understand your idea. As I see it, a single current beacon state isn't enough to verify the next state. A single block can contain multiple deposit transactions for a single public key with the same non-inclusion proof. And within the state itself, we have an asynchronous registry of validators it was my mistake that I did not understand the need for the registry for keys deposited post-Izar. I was only focusing on having some way to check against keys that were preregistered via the 8483 contract. for them, you could commit to something onchain on the EL, and if someone else wanted to use it but wanted to make sure it was the right commitment, they could simply check once offchain against a beacon state of Izar that what is committed to is the right data. I don't mean that you should be checking against the live beacon state in the CL, because I assumed the 8394 contract magically was solving the issue for post-Izar keys, but it does not, at least not without some registry function along with it. the question seems to be only whether we extend the registry to cover the Heze to Izar period, assuming it will exist to cover Izar onwards. I suppose if we decide to make the registry a part of 8394 (in the sense that the deposit contract interacts directly with the registry, vs a pool calling the registry to perform some checks before calling separately the deposit contract), then it does make sense to extend it to cover Heze -> Izar. I think we are currently a little short on documentation / EIP updates that capture the motivation, nuances and justification of what we’re trying to achieve with the proposed registry architecture. Currently this information mostly lives sparsely through discussions in this thread which is not easy to parse. I can work on trying to consolidate this so it’s easier to get up to speed and discuss things from a baseline of shared understanding. Or <@565595741477928990> maybe if you have capacity to put something together covering the properties of the different proposed solutions + high level motivation. yeah, I сan do this The deposit is pre Izar: then they just don't deposit to the PQ key, they need to deposit to the BLS one. The deposit is post-Izar: the deposit contract takes care of all keys that were deposited after the Izar fork. The pool themselves wrote the finalized set all all PQ-registered keys before the fork, during Heze. They can write it anywhere, it's a final set and it's already committed, they can check agains the current beacon state, they can check agains their own disk, or they can even put it onchain in an EVM contract. The whole point is that the frontrunning problem is completely solved by the Izar contract. The Heze changes are just a convenience.",
   "excerpts": [
     {
       "author": "barnabemonnot",
@@ -12,6 +12,126 @@
       "parent": "pq-cl",
       "content": "why was this rejected? sorry if I'm reopening old threads. or a version of that where instead of the map we have the root of all 8483 preregistrations and pools prove absence of a key in that tree before submitting a deposit?\n\nfeels even more doable now that 8483 registrations stop a while before Izar activates",
       "createdAt": "2026-12-23T00:07:50.781000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think there is potential for a coalition of staking pools to deploy a map / registry. It makes the architecture less clean and more fragmented. The question becomes how much coverage do we want the core deposit contract / protocol to achieve. With the current registry proposal we have full coverage and no fragmentation.\n\n Could you elaborate on what you mean by the root of all 8483 preregistrations please? 8483 on the EL contract is inherently a queue data structure whereas we want a map for efficient constant time O(1) non-inclusion proofs.",
+      "createdAt": "2026-12-23T06:43:14.847000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I guess I’m not too opinionated on how to implement it, I just take the view of limiting protocol work on the critical path to pq-cl. I thought if a full map was expensive to write onchain, committing the root (computed offchain but verifiable by anyone against a beacon state) would be sufficient.\n\nI understand the appeal of full coverage by the 8394 contract but it does seem solvable onchain and out of protocol, in a way that removes the cumbersome guardian systems that Lido is using for instance.",
+      "createdAt": "2026-12-23T07:14:20.140000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Right but we would still need a solution on L1 to cover new validator registrations starting from I* so the registry would still need to exist, it would just need to exist in I* instead of H. Or we revert back to 8205 which requires both an EL contract + CL component. we were able to remove 8205 from the I specs due to the deposit contract registry approach.",
+      "createdAt": "2026-12-23T07:38:11.137000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think the problem with the beacon state currently is that it does not support non-inclusion proofs.",
+      "createdAt": "2026-12-23T07:40:23.698000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It uses ssz-serialization. Non-inclusion proof requires iterating over the full state for each proof which is O(n) where n is the number of validators. If we could move to pubkey based addressing instead of ssz. I.e. similar to the EL mpt then it could work nicely.",
+      "createdAt": "2026-12-23T07:42:50.173000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ah I see, I thought the registry was meant to bridge the gap from Heze to Izar only",
+      "createdAt": "2026-12-23T07:48:27.660000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And yes I don’t think we should use the beacon state as is but some commitment that someone could verify against the beacon state, and then make proofs of absence against",
+      "createdAt": "2026-12-23T07:49:28.251000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "To separate registration from top-up on EL, we need a list of existing validators. To ensure that a validator is created, we need to verify PoP. These two checks are currently performed on CL. The PoP check will definitely be on EL, we just need to migrate the second one as well, and then we’ll be able to separate registration from top-up on EL.\n\nWhy is a complete registry needed?\n\nLet’s say we created a deposit contract without a registry of old validators. Here’s what it might look like:\n\nWe also have two methods: create and topup. create checks that it doesn’t know that public key, accepts the deposit, and stores the key in its own storage\n\nBut what happens if someone calls the create method for an old validator that was originally a BLS validator before the deposit contract was activated and was converted to a PQ validator? Such a transaction will go through, and now the CL will have to figure out what to do with that deposit. Whether to treat it as a top-up instead of a registration, reject it, or issue a refund. We’ll split the checks between the two layers - EL and CL, and end up with a more complex solution with its own edge cases.\n\nFor pools, this is indeed solvable. We could create a wrapper contract and transfer all the old keys there via a beacon proof. It’ll be fragmented, but it’ll work. But the deposit contract itself will again have a bug/vulnerability/edgecase, and there will still be edge cases to handle on the CL. It doesn’t look like a good, elegant solution.\n\nThe registry, on the other hand, looks exactly like that kind of solution. It consolidates everything in one place and provides the guarantees that the deposit contract needs.",
+      "createdAt": "2026-12-23T07:53:01.460000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yep this can work but that would  essentially move the registry from the EL to the CL (without the nice atomicity property) and would need to land in H* if we wanted to provide a comprehensive protocol layer solution. In addition we would need to introduce a commitment structure (with pubkey addressing) that the CL doesn’t currently support. On aggregate I don’t think it’s a net reduction in protocol complexity. \n\nI think the viable solutions are 8205, refunds or the EL registry.",
+      "createdAt": "2026-12-23T08:03:27.742000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Not sure I quite understand your idea. As I see it, a single current beacon state isn't enough to verify the next state. A single block can contain multiple deposit transactions for a single public key with the same non-inclusion proof. And within the state itself, we have an asynchronous registry of validators",
+      "createdAt": "2026-12-23T08:11:47.640000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "it was my mistake that I did not understand the need for the registry for keys deposited post-Izar. I was only focusing on having some way to check against keys that were preregistered via the 8483 contract. for them, you could commit to something onchain on the EL, and if someone else wanted to use it but wanted to make sure it was the right commitment, they could simply check once offchain against a beacon state of Izar that what is committed to is the right data. I don't mean that you should be checking against the live beacon state in the CL, because I assumed the 8394 contract magically was solving the issue for post-Izar keys, but it does not, at least not without some registry function along with it.\n\nthe question seems to be only whether we extend the registry to cover the Heze to Izar period, assuming it will exist to cover Izar onwards. I suppose if we decide to make the registry a part of 8394 (in the sense that the deposit contract interacts directly with the registry, vs a pool calling the registry to perform some checks before calling separately the deposit contract), then it does make sense to extend it to cover Heze -> Izar.",
+      "createdAt": "2026-12-23T08:50:38.047000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think we are currently a little short on documentation / EIP updates that capture the motivation, nuances and justification of what we’re trying to achieve with the proposed registry architecture. Currently this information mostly lives sparsely through discussions in this thread which is not easy to parse. I can work on trying to consolidate this so it’s easier to get up to speed and discuss things from a baseline of shared understanding.",
+      "createdAt": "2026-12-23T09:44:42.202000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Or <@565595741477928990> maybe if you have capacity to put something together covering the properties of the different proposed solutions + high level motivation.",
+      "createdAt": "2026-12-23T10:10:05.497000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "george_avs",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah, I сan do this",
+      "createdAt": "2026-12-23T10:34:16.028000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The deposit is pre Izar: then they just don't deposit to the PQ key, they need to deposit to the BLS one. \n\nThe deposit is post-Izar: the deposit contract takes care of all keys that were deposited after the Izar fork. The pool themselves wrote the finalized set all all PQ-registered keys before the fork, during Heze. They can write it anywhere, it's a final set and it's already committed, they can check agains the current beacon state, they can check agains their own disk, or they can even put it onchain in an EVM contract. \n\nThe whole point is that the frontrunning problem is completely solved by the Izar contract. The Heze changes are just a convenience.",
+      "createdAt": "2026-12-23T12:09:19.580000+00:00",
       "attachments": []
     }
   ]
