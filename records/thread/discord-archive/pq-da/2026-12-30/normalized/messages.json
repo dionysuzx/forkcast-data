@@ -1,0 +1,266 @@
+{
+  "schemaVersion": 1,
+  "channel": "pq-da",
+  "date": "2026-12-30",
+  "messageCount": 32,
+  "sourceHash": "58f23eada590865840937bd6de77394873be3d01c9e546ecbead02e8189f3e80",
+  "searchText": "I still think replacing KZG with Merkle commitments *without sampling* is the right way to go as a step towards full 8479 with proofs and sampling. However, I am somewhat convinced we should first have another intermediate step which doesn't actually change anything at the protocol level and doesn't make blobs pq from the perspective of blob users, *but does ensure that L1 is safe*. I believe this only needs implementation tweaks, on the EL and CL, because validator custody means that the vast majority of the stake should be custodying all columns (and will be even more so with the core in pq-orbit). What we have to deal with is then mainly edge cases caused by reconstruction failing (today we assume having 64 columns => data is available) or by having a single KZG commitment that corresponds to different data, e.g. two different valid columns. Implementations have to do things like: - don't assume reconstruction works: a supernode should only treat data as available once it has all 128 columns and has checked each (even if they were reconstructed). Same for cells on the EL (and thus inputs to `getBlobs` and `getPayload`) - keep the first valid version of a column and ignore any others, but don't penalize peers for *valid* data that doesn't match what you already have - make sure to publish columns you get from requests (this seems to be handled weirdly today by most clients fwiw) - Probably run everyone in provider mode for sparse blobpool, but not sure if this is actually necessary cc <@531934490826768418> I have been looking at this a bit on the side and I think it doesn't need a fork and it should be doable, some clients even have some of the safe behaviors already (e.g. Lighthouse always requires 128 columns as far as agents say), though some tweaks are necessary in all of them. Would be great for people to take a look at your clients and get a bit of a survey of the required changes, beyond what I have been able to gather with agents (which you can find in the pqai1 repo, someone from each client team should have access but also just lmk and I can add you) Agree that this intermediate step for pq-orbit makes sense Ah I see the point okay I also think enforcing provider mode doesn't add more security in this case Just had a chat with <@531934490826768418> about this. I am not sure if there's any extra guarantees from downloading all columns vs downloading any 64 and reconstruct. By downloading any more columns than 64 you can quickly find out that you have forged data, but you still can't call that block unavailable anyway because the proposer may have been honest. The only gain from downloading the 128 columns is that you do not exponentiate the attack by you yourself generating new spoofed data and serving it, but since the attack is free anyway to someone that has the key to forge, it does not seem to me that you buy anything from downloading the full data. I suspect that L1 is fine not doing anything here, while L2s may be completely broken. Having said so, doing the full PQ-DA with a Merkle commitment and Merkle proofs on the cells does not seem that hard, so probably we want to work on this already. > but you still can't call that block unavailable anyway because the proposer may have been honest. If a builder is honest, you should always be able to get 128 valid columns, because the builder has those columns and propagates them. Reconstruction failing wouldn't necessarily have to prevent you from getting them, you can keep waiting for those columns The attacker in this scenario can forge valid columns as well, but any valid column it sends you is still something that contributes to you considering the data available (any 128 valid columns works) However now that you mention this, I think what would make most sense is actually to just disable reconstruction, for these reasons: - *Automatic* reconstruction is essentially a tool to ensure consensus *liveness*, but that only matters if *consensus* includes a lot of stake that samples. Sampling nodes outside of consensus don't affect this. - while KZG is safe, out-of-band reconstruction can still be done, so sampling still has a purpose: if a chain finalizes with > 50% but < 100% of the data available, the data can be reconstructed. Basically, automatic reconstruction is for liveness, while reconstruction in general is for availability guarantees. - if KZG stops being safe, automatic reconstruction is mainly a nuisance, it does not provide any guarantees, it just complicates things and can lead to wasted work and weird interactions (like you said, you try to reconstruct but the reconstructed data is invalid and now you're still waiting for valid columns, or perhaps give up and decide the data is unavailable though the builder could be honest) The caveat is that you'd be waiting for all 128 columns rather than any 64, but that's only for full-downloading nodes, seems fine (especially given Gloas gives a lot of extra time). Alternatively you could still try to reconstruct, as long as it's basically just an optimistic attempt. If it succeeds (everything is valid), good, if not you keep going as if you hadn't tried. could we reconstruct as best effort and if the result fails against bid commitment then download everything? or the part fails against bid commitment is broken as well because attacker can make 2 different blobs with the same commitment Data can be forged in the case of KZG breaking, but still, if a certain piece of data + proof is valid, it will be valid for everyone, so nothing breaks for consensus (you can still agree on whether data is available/unavailable, it's just that now you agree on \"there exists 128 pieces of valid data associated with this commitment\", which doesn't mean it's \"the\" data that was supposed to be associated with it) makes sense, so the point of requiring all 128 is that anyone can fetch every column, even if the data may be forged, it's still important for validators to agree on availability, rather than the contents we should benchmark this on a devnet with reconstruction off, since today's time to get all 128 already benefits from other nodes reconstructing and cross seeding Yes exactly yes, but no matter how many columns you get, you can never distinguish which are the good ones, and you can't call a block unavailable once you have found that there has been a forgery so it doesn't seem to add any security to download the 128 Good == valid, from the L1 perspective, you don't care if it's the data that was intended by the sender or not Anything that's valid you can forward yes, but that's the point, why would we stop reconstruction then To be clear, here the only objective is to make sure that consensus works no matter what, and for that the only thing that matters is agreeing on available/unavailable. We'd accept having validators with completely different columns, as long as both either have 128 or not if you get anything, even if forged, you can reconstruct and get valid data, that can be bad in the sense of being forged, just as much as downloading the 128 columns I don't get the point of having the 128 vs just what you normally would have I do not think you get extra security from downloading than reconstructing And you still can agree on availability Afaiu, you can always reconstruct *something*, but it's not the case that you can always reconstruct something *valid* for the commitment you have. Say you have blob A and B, both of which kzg-commit to C, so you have valid proofs of those. If I give you 64 cells of A and you reconstruct, you end up with: - valid proofs for all 128 cells - the data of A, which commits to C Same for B. If instead I give you some cells from A and some cells from B, that's not the case, you reconstruct some data *but it does not commit to C and the reconstructed proofs are invalid* (or at least, this will be the case unless the attacker specifically chooses A,B to make it work) So reconstructing when you have inconsistent data doesn't lead to a full set of valid columns, it's just a waste of work. To agree on availability you'd still need to keep listening for the missing columns in case someone has gotten them directly It's not directly harmful, you can see when it fails and just ignore it, but it might be easier to deal with all of the edge cases around it by just disabling it completely Asked them to add the math for you <@755590043632140352> 😄 https://ampcode.com/artifacts/rebuilding-from-64-cells-164289e4-1a72-4fb9-bb82-2100d4bfe889 I can look into this in a bit, but I thought that the same polynomial interpolation would give a different set of data of course, but you could do the same interpolation for the proofs and get a valid set, different nonsense but still valid as long as you find two polynomials that coincide in the random point r (which you know since you forged it) then you should be able to do this It is possible for the attacker to choose mixed data such that the reconstruction works, but it's not *guaranteed* to work. You can be given perfectly valid data (64 cells with 64 valid proofs), and then reconstruct and find invalid data (proofs don't verify, commitment doesn't match) yes with this I agree",
+  "excerpts": [
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I still think replacing KZG with Merkle commitments *without sampling* is the right way to go as a step towards full 8479 with proofs and sampling. However, I am somewhat convinced we should first have another intermediate step which doesn't actually change anything at the protocol level and doesn't make blobs pq from the perspective of blob users, *but does ensure that L1 is safe*. I believe this only needs implementation tweaks, on the EL and CL, because validator custody means that  the vast majority of the stake should be custodying all columns (and will be even more so with the core in pq-orbit). What we have to deal with is then mainly edge cases caused by reconstruction failing (today we assume having 64 columns => data is available) or by having a single KZG commitment that corresponds to different data, e.g. two different valid columns.\n\nImplementations have to do things like:\n- don't assume reconstruction works: a supernode should only treat data as available once it has all 128 columns and has checked each (even if they were reconstructed). Same for cells on the EL (and thus inputs to `getBlobs` and `getPayload`)\n- keep the first valid version of a column and ignore any others, but don't penalize peers for *valid* data that doesn't match what you already have\n- make sure to publish columns you get from requests (this seems to be handled weirdly today by most clients fwiw)\n- Probably run everyone in provider mode for sparse blobpool, but not sure if this is actually necessary",
+      "createdAt": "2026-12-30T12:43:40.068000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "cc <@531934490826768418>",
+      "createdAt": "2026-12-30T12:46:15.281000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I have been looking at this a bit on the side and I think it doesn't need a fork and it should be doable, some clients even have some of the safe behaviors already (e.g. Lighthouse always requires 128 columns as far as agents say), though some tweaks are necessary in all of them.",
+      "createdAt": "2026-12-30T12:48:07.664000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Would be great for people to take a look at your clients and get a bit of a survey of the required changes, beyond what I have been able to gather with agents (which you can find in the pqai1 repo, someone from each client team should have access but also just lmk and I can add you)",
+      "createdAt": "2026-12-30T12:59:18.660000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Agree that this intermediate step for pq-orbit makes sense",
+      "createdAt": "2026-12-30T14:53:56.013000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "bosulmun",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Ah I see the point okay I also think enforcing provider mode doesn't add more security in this case",
+      "createdAt": "2026-12-30T15:10:08.022000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Just had a chat with <@531934490826768418> about this. I am not sure if there's any extra guarantees from downloading all columns vs downloading any 64 and reconstruct. By downloading any more columns than 64 you can quickly find out that you have forged data, but you still can't call that block unavailable anyway because the proposer may have been honest. \n\nThe only gain from downloading the 128 columns is that you do not exponentiate the attack by you yourself generating new spoofed data and serving it, but since the attack is free anyway to someone that has the key to forge, it does not seem to me that you buy anything from downloading the full data. \n\nI suspect that L1 is fine not doing anything here, while L2s may be completely broken. \n\nHaving said so, doing the full PQ-DA with a Merkle commitment and Merkle proofs on the cells does not seem that hard, so probably we want to work on this already.",
+      "createdAt": "2026-12-30T15:17:32.468000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "> but you still can't call that block unavailable anyway because the proposer may have been honest. \n\nIf a builder is honest, you should always be able to get 128 valid columns, because the builder has those columns and propagates them. Reconstruction failing wouldn't necessarily have to prevent you from getting them, you can keep waiting for those columns",
+      "createdAt": "2026-12-30T15:34:20.168000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "The attacker in this scenario can forge valid columns as well, but any valid column it sends you is still something that contributes to you considering the data available (any 128 valid columns works)",
+      "createdAt": "2026-12-30T15:35:26.357000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "However now that you mention this, I think what would make most sense is actually to just disable reconstruction, for these reasons:\n\n- *Automatic* reconstruction is essentially a tool to ensure consensus *liveness*, but that only matters if *consensus* includes a lot of stake that samples. Sampling nodes outside of consensus don't affect this.\n- while KZG is safe, out-of-band reconstruction can still be done, so sampling still has a purpose: if a chain finalizes with > 50% but < 100% of the data available, the data can be reconstructed. Basically, automatic reconstruction is for liveness, while reconstruction in general is for availability guarantees.\n- if KZG stops being safe, automatic reconstruction is mainly a nuisance, it does not provide any guarantees, it just complicates things and can lead to wasted work and weird interactions (like you said, you try to reconstruct but the reconstructed data is invalid and now you're still waiting for valid columns, or perhaps give up and decide the data is unavailable though the builder could be honest)\n\nThe caveat is that you'd be waiting for all 128 columns rather than any 64, but that's only for full-downloading nodes, seems fine (especially given Gloas gives a lot of extra time).\n\nAlternatively you could still try to reconstruct, as long as it's basically just an optimistic attempt. If it succeeds (everything is valid), good, if not you keep going as if you hadn't tried.",
+      "createdAt": "2026-12-30T15:43:29.840000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "could we reconstruct as best effort and if the result fails against bid commitment then download everything? \nor the part fails against bid commitment is broken as well because attacker can make 2 different blobs with the same commitment",
+      "createdAt": "2026-12-30T15:50:34.071000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Data can be forged in the case of KZG breaking, but still, if a certain piece of data + proof is valid, it will be valid for everyone, so nothing breaks for consensus (you can still agree on whether data is available/unavailable, it's just that now you agree on \"there exists 128 pieces of valid data associated with this commitment\", which doesn't mean it's \"the\" data that was supposed to be associated with it)",
+      "createdAt": "2026-12-30T15:58:06.196000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "terencechain",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "makes sense, so the point of requiring all 128 is that anyone can fetch every column, even if the data may be forged, it's still important for validators to agree on availability, rather than the contents\n\nwe should benchmark this on a devnet with reconstruction off, since today's time to get all 128 already benefits from other nodes reconstructing and cross seeding",
+      "createdAt": "2026-12-30T16:12:00.316000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes exactly",
+      "createdAt": "2026-12-30T16:27:50.971000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yes, but no matter how many columns you get, you can never distinguish which are the good ones, and you can't call a block unavailable once you have found that there has been a forgery",
+      "createdAt": "2026-12-30T16:32:12.493000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "so it doesn't seem to add any security to download the 128",
+      "createdAt": "2026-12-30T16:32:24.095000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Good == valid, from the L1 perspective, you don't care if it's the data that was intended by the sender or not",
+      "createdAt": "2026-12-30T16:34:28.203000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Anything that's valid you can forward",
+      "createdAt": "2026-12-30T16:34:37.129000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yes, but that's the point, why would we stop reconstruction then",
+      "createdAt": "2026-12-30T16:36:31.152000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "To be clear, here the only objective is to make sure that consensus works no matter what, and for that the only thing that matters is agreeing on available/unavailable. We'd accept having validators with completely different columns, as long as both either have 128 or not",
+      "createdAt": "2026-12-30T16:36:34.828000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "if you get anything, even if forged, you can reconstruct and get valid data, that can be bad in the sense of being forged, just as much as downloading the 128 columns",
+      "createdAt": "2026-12-30T16:37:05.144000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I don't get the point of having the 128 vs just what you normally would have",
+      "createdAt": "2026-12-30T16:37:30.790000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I do not think you get extra security from downloading than reconstructing",
+      "createdAt": "2026-12-30T16:37:42.702000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "And you still can agree on availability",
+      "createdAt": "2026-12-30T16:38:04.701000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Afaiu, you can always reconstruct *something*, but it's not the case that you can always reconstruct something *valid* for the commitment you have. Say you have blob A and B, both of which kzg-commit to C, so you have valid proofs of those. If I give you 64 cells of A and you reconstruct, you end up with:\n- valid proofs for all 128 cells\n- the data of A, which commits to C\n\nSame for B. If instead I give you some cells from A and some cells from B, that's not the case, you reconstruct some data *but it does not commit to C and the reconstructed proofs are invalid* (or at least, this will be the case unless the attacker specifically chooses A,B to make it work)",
+      "createdAt": "2026-12-30T17:32:09.435000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "So reconstructing when you have inconsistent data doesn't lead to a full set of valid columns, it's just a waste of work. To agree on availability you'd still need to keep listening for the missing columns in case someone has gotten them directly",
+      "createdAt": "2026-12-30T17:34:12.685000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It's not directly harmful, you can see when it fails and just ignore it, but it might be easier to deal with all of the edge cases around it by just disabling it completely",
+      "createdAt": "2026-12-30T17:35:18.253000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Asked them to add the math for you <@755590043632140352> 😄 \nhttps://ampcode.com/artifacts/rebuilding-from-64-cells-164289e4-1a72-4fb9-bb82-2100d4bfe889",
+      "createdAt": "2026-12-30T17:45:49.189000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I can look into this in a bit, but I thought that the same polynomial interpolation would give a different set of data of course, but you could do the same interpolation for the proofs and get a valid set, different nonsense but still valid",
+      "createdAt": "2026-12-30T17:46:34.441000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "as long as you find two polynomials that coincide in the random point r (which you know since you forged it) then you should be able to do this",
+      "createdAt": "2026-12-30T17:47:20.264000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "fradamt",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It is possible for the attacker to choose mixed data such that the reconstruction works, but it's not *guaranteed* to work. You can be given perfectly valid data (64 cells with 64 valid proofs), and then reconstruct and find invalid data (proofs don't verify, commitment doesn't match)",
+      "createdAt": "2026-12-30T17:48:32.010000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yes with this I agree",
+      "createdAt": "2026-12-30T17:50:30.135000+00:00",
+      "attachments": []
+    }
+  ]
+}
