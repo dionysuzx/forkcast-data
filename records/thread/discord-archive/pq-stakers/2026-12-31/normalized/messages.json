@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-stakers",
   "date": "2026-12-31",
-  "messageCount": 44,
-  "sourceHash": "c11452e5ba9ead32b1a7fc918ac6e0a9ba004785860c0ef7ecc876e088ccc737",
-  "searchText": "“Read cache” is the startup file read. At L13 it reads the 10 MiB of level-13 nodes into RAM and adapts the file header. That took 0.8 ms on the M3 Max with a warm OS file cache. “Load signer from bytes” is the next step, where `eth-xmss-vrf` builds the upper tree and checks the root (~40 ms). The active subtree comes into play inside `sign()`. The current signer rebuilds those 8,192 leaves on every call, even for the very next leaf. So the row your proposed cache should improve is “steady-state sign” (160.6 ms at L13). The first call in a new subtree would still pay the build cost unless it was prepared ahead of time. <https://github.com/ethDreamer/xmss-cache-bench/blob/9dd72c693d27d648830cede2f801a7d33c07798a/src/tree/signing.rs#L48-L93> okay makes sense, so that screenshot doesn't show the performance improvement with active subtree optimisation yeah no active subtree optimization there, but i think this was tested by lion in lighthouse and eliminated the slowness you can run the benchmark yourself on any machine with this btw ``` docker run --rm ethdreamer/xmss-cache-bench:0.5.0 \\ --tree xmss --levels 10,11,12,13,14 --trials 7 --html - > report.html ``` if you point me to the active subtree optimization commit, i can easily modify the benchmark to check the performance there too This one should work: 3c8f5d4070933b8ed6027b715d50b6ce11b03e44 from eth-xmss-vrf this looks right to me, so it computes a subtree that gets held in cache of size 2^13 and that gives us 6-7ms. Then once that subtree gets used up, we basically have to recompute the next one and signing has no cache at that point, so first sign is roughly the same as cross boundary exactly yes <@427491045308235776> this is the final summary table covering the reason we choose 13 with that optimization <@427491045308235776> this makes the biggest difference on nodes with lots of keys <@427491045308235776> are we cool to go with this as the default caching level then? yeah just going over all of the changes needed, its not completely trivial but seems unavoidable <@219015859182632960> v0.6.1 should now contain the level 13 change and the active subtree caching. I'll add a prepare method like the one mentioned in Manu's leanVM PR by Tom to allow one to compute the next subtree in the background to avoid the spikes when crossing boundaries Thanks, awesome. OK so l13 it is. This is going in I presume so devnets and ephemery can make keys: <https://github.com/ethereum/ERCs/pull/2458> And this has been merged, so I'll append `/0`: <https://github.com/ethereum/ERCs/pull/2454> i want #2458 in.. could use a review though as I'm the only one who's looked at it I've looked at it and so far it looks necessary to make Ephemery keys, and makes life easier for checking devnet leaves when looking at an existing keystore alright I'll check it again and get it merged \"Checked the pruned public key and VRF root against leanVM 0.25.0\" - leanVM 0.26 changed endian-ness of a field, if I recall. What format is being used in the end? For XMSS its BE, though I was assuming that this would be opaque to users of the library. Where was this quote from? From ethDreamer's PR <https://github.com/ethereum/ERCs/pull/2458> Pushed 0.7 with the prepare method. CI seems to be slow, so it might take 15-30 minutes to show up on pypi I may be mis-remembering something. Checking I did mis-remember. It was \"a pruned leanXMSS key takes only b\" That required a couple changes ah makes sense the change to pubkey was from 0.24 to 0.25 <@427491045308235776> ERC-8519 has a bunch of references to leanVM versions.. should those be pointing at `eth-xmss-vrf` instead? I'd say either the impl in `eth-xmss-vrf` or just the specs themselves `ethereum/lean-xmss-specs` depending on the context making changes still hey <@427491045308235776> looks like `lean-xmss-vrf` has an internal cache for the for the VRF tree.. and in that case it varies the cache level as `ceil(b/2)` for a key with range `[0, 2^b − 1]` .. which is actually optimal it's been the behavior since november <@427491045308235776> I responded to <https://github.com/ethereum/ERCs/pull/2452>. We had exactly this discussion for keystore encryption in deposit CLI earlier in the year, and a shared salt is fine as long as the IV changes. Trail of Bits confirmed that Yeah this was Emile's handywork! this means we're gonna have to standardize that in `ERC-8519` otherwise it'll fail to load the VRF tree lol For the full VRF, it should match 8519 (cached level 16) -- but for a pruned VRF it would indeed be a mismatch in the ERC Right. I'm just gonna enshrine the formula So.. I'm not allowed to approve my own PR for #2458.. unfortunately Manu won't be up for several hours.. <@427491045308235776> any ideas? This was broken a week ago, I could approve although I am a nobody or should be, in that repo. Approved it to see what it does 😅 The CI is failing at the moment due to the bot, but perhaps closing and reopening the PR? Okay it just merged, not sure why tbh an automerge that anyone can trigger is not great. I don't know who at EF handles the github workflows, but this needs a look Sure we're using it \"For Good\" but imagine the mayhem ... <@427491045308235776> how are audits of leanXMSS going? Hope we haven't found anything.. Nothing consequential so far 🫡",
+  "messageCount": 82,
+  "sourceHash": "96e542b8988e9f80c7a37eecf2dbafcf126e4c37de7d0f9aa82ac26308468328",
+  "searchText": "“Read cache” is the startup file read. At L13 it reads the 10 MiB of level-13 nodes into RAM and adapts the file header. That took 0.8 ms on the M3 Max with a warm OS file cache. “Load signer from bytes” is the next step, where `eth-xmss-vrf` builds the upper tree and checks the root (~40 ms). The active subtree comes into play inside `sign()`. The current signer rebuilds those 8,192 leaves on every call, even for the very next leaf. So the row your proposed cache should improve is “steady-state sign” (160.6 ms at L13). The first call in a new subtree would still pay the build cost unless it was prepared ahead of time. <https://github.com/ethDreamer/xmss-cache-bench/blob/9dd72c693d27d648830cede2f801a7d33c07798a/src/tree/signing.rs#L48-L93> okay makes sense, so that screenshot doesn't show the performance improvement with active subtree optimisation yeah no active subtree optimization there, but i think this was tested by lion in lighthouse and eliminated the slowness you can run the benchmark yourself on any machine with this btw ``` docker run --rm ethdreamer/xmss-cache-bench:0.5.0 \\ --tree xmss --levels 10,11,12,13,14 --trials 7 --html - > report.html ``` if you point me to the active subtree optimization commit, i can easily modify the benchmark to check the performance there too This one should work: 3c8f5d4070933b8ed6027b715d50b6ce11b03e44 from eth-xmss-vrf this looks right to me, so it computes a subtree that gets held in cache of size 2^13 and that gives us 6-7ms. Then once that subtree gets used up, we basically have to recompute the next one and signing has no cache at that point, so first sign is roughly the same as cross boundary exactly yes <@427491045308235776> this is the final summary table covering the reason we choose 13 with that optimization <@427491045308235776> this makes the biggest difference on nodes with lots of keys <@427491045308235776> are we cool to go with this as the default caching level then? yeah just going over all of the changes needed, its not completely trivial but seems unavoidable <@219015859182632960> v0.6.1 should now contain the level 13 change and the active subtree caching. I'll add a prepare method like the one mentioned in Manu's leanVM PR by Tom to allow one to compute the next subtree in the background to avoid the spikes when crossing boundaries Thanks, awesome. OK so l13 it is. This is going in I presume so devnets and ephemery can make keys: <https://github.com/ethereum/ERCs/pull/2458> And this has been merged, so I'll append `/0`: <https://github.com/ethereum/ERCs/pull/2454> i want #2458 in.. could use a review though as I'm the only one who's looked at it I've looked at it and so far it looks necessary to make Ephemery keys, and makes life easier for checking devnet leaves when looking at an existing keystore alright I'll check it again and get it merged \"Checked the pruned public key and VRF root against leanVM 0.25.0\" - leanVM 0.26 changed endian-ness of a field, if I recall. What format is being used in the end? For XMSS its BE, though I was assuming that this would be opaque to users of the library. Where was this quote from? From ethDreamer's PR <https://github.com/ethereum/ERCs/pull/2458> Pushed 0.7 with the prepare method. CI seems to be slow, so it might take 15-30 minutes to show up on pypi I may be mis-remembering something. Checking I did mis-remember. It was \"a pruned leanXMSS key takes only b\" That required a couple changes ah makes sense the change to pubkey was from 0.24 to 0.25 <@427491045308235776> ERC-8519 has a bunch of references to leanVM versions.. should those be pointing at `eth-xmss-vrf` instead? I'd say either the impl in `eth-xmss-vrf` or just the specs themselves `ethereum/lean-xmss-specs` depending on the context making changes still hey <@427491045308235776> looks like `lean-xmss-vrf` has an internal cache for the for the VRF tree.. and in that case it varies the cache level as `ceil(b/2)` for a key with range `[0, 2^b − 1]` .. which is actually optimal it's been the behavior since november <@427491045308235776> I responded to <https://github.com/ethereum/ERCs/pull/2452>. We had exactly this discussion for keystore encryption in deposit CLI earlier in the year, and a shared salt is fine as long as the IV changes. Trail of Bits confirmed that Yeah this was Emile's handywork! this means we're gonna have to standardize that in `ERC-8519` otherwise it'll fail to load the VRF tree lol For the full VRF, it should match 8519 (cached level 16) -- but for a pruned VRF it would indeed be a mismatch in the ERC Right. I'm just gonna enshrine the formula So.. I'm not allowed to approve my own PR for #2458.. unfortunately Manu won't be up for several hours.. <@427491045308235776> any ideas? This was broken a week ago, I could approve although I am a nobody or should be, in that repo. Approved it to see what it does 😅 The CI is failing at the moment due to the bot, but perhaps closing and reopening the PR? Okay it just merged, not sure why tbh an automerge that anyone can trigger is not great. I don't know who at EF handles the github workflows, but this needs a look Sure we're using it \"For Good\" but imagine the mayhem ... <@427491045308235776> how are audits of leanXMSS going? Hope we haven't found anything.. Nothing consequential so far 🫡 No harm i suppose (we don’t use mnemonics with DVs). I’ve no issue with the change though seeing as it looks like everyone dependent on it has adopted it. So long as we don’t require the in-evm rotation to use it, and allow any arbitrary new pubkey to be chosen, we’re happy enough on our side. <@427491045308235776> ERC-8519 currently says > Tools MAY support pruned keys only on development networks. > A tool MUST refuse a pruned key unless configured to support pruning on a development network. are you saying this language should be changed to permit pruned keys on mainnet? I'm not familiar with how DVT works.. is there any documentation on that anywhere? I think it should be may to allow for MPC related software to have pruned keys, then they will just need to not do the synchronised leaf index approach since thats wasteful I think <@701487973530599524> could opine here. Though in general, if you are okay using a more efficient leaf management strategy, then you don't need such a large lifetime Is a testnet a development network? Ephemery needs pruned keys to be viable Yes Should we just support pruned keys on mainnet anyway in case key generation is a bottleneck? There's nothing in the spec that prevents it other than the language It's tool enforced I feel like mainnet can handle keygen. I don't know whether allowing pruned keys creates pressures downstream, such as needing to support key rotation sooner My gut feel is to keep pruned keys to testnets/devnets. But, that's not a fully-reasoned position If we say \"don't\" and someone comes and says \"we made 2^20 keys, you gotta support us on this\", the easy answer is \"sucks to be you, we're busy, key rotations Soon(tm)\". If the text doesn't disallow it, they may have a stronger case This could be navigated by requiring mainnet to be at least 2^24 (12 years). That's still 256 times faster than a full key OK, what are we solving? Home stakers have 1-2 keys and can make them in a day, max two. Big bois can afford a GPU + we want them to consolidate Fair point. Just floating ideas Absolutely. are you guys up to date with the latest ERC-8519/ERC-8517 standards? I can't really see anything we'd change at this point <@219015859182632960> ? asking cause I might need to generate my own key soon using every impl available We are on `main`. I was told by Jan 3rd this stuff may be locked down. I intend to release a `2.0.1-dev` as soon as we get the green light that the relevant EIPs and ERCs are final And a `2.0.1` as soon as the contract addresses are final and we know mainnet is happening I can't ban `1243610163332780083` but someone please do banned So that 2.0.1-dev ... really as soon as BossPers says so. I think that's Manu? I have no idea. The moment I am told that there won't be further changes to 8483, the ERCs, the signing interchange file, yada, I can cut a release. Then it's shepherding github for half a day until it gives me macOS runners 😅 , and we have another release There'll be some unhappy 🤓 that we can't do multi-GPU generation, and, yeah, I get it, lean-xmss-vrf needs to focus on audits and bug fixes and not QoL. Maybe for keygen after Izar it can be looked at I wanted to let 1/2 days more slack for upcoming comments/PR regarding 8517 and 8519. But well, I think you can cut a release now. > BossPers It's not me Umm. You sure? I have no trouble waiting it out OK. So le't wait until sunday then. (initial plan) Yes ethDreamer will need to build from `main` or cool their (his?) heels I can build from `main` - have no choice.. leaving for interop tomorrow and won't have access to seed phrase.. maybe not until we're already on `izar` to point out: You don't need your original mnemonic. You *can* make keys with fresh mnemonic And link to BLS pubkeys, and then it gets submitted with withdrawal address Think he just LOVES his current mnemonic 😁 This even checksums 🤣 yeah happy to make those changes post izar 🤣",
   "excerpts": [
     {
       "author": "ethdreamer",
@@ -374,6 +374,316 @@
       "parent": "",
       "content": "Nothing consequential so far 🫡",
       "createdAt": "2026-12-31T03:43:51.468000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "okyne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "No harm i suppose (we don’t use mnemonics with DVs). I’ve no issue with the change though seeing as it looks like everyone dependent on it has adopted it. So long as we don’t require the in-evm rotation to use it, and allow any arbitrary new pubkey to be chosen, we’re happy enough on our side.",
+      "createdAt": "2026-12-31T10:13:08.313000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@427491045308235776> \nERC-8519 currently says\n> Tools MAY support pruned keys only on development networks.\n\n> A tool MUST refuse a pruned key unless configured to support pruning on a development network.\n\nare you saying this language should be changed to permit pruned keys on mainnet?",
+      "createdAt": "2026-12-31T15:25:23.663000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I'm not familiar with how DVT works.. is there any documentation on that anywhere?",
+      "createdAt": "2026-12-31T15:26:04.080000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think it should be may to allow for MPC related software to have pruned keys, then they will just need to not do the synchronised leaf index approach since thats wasteful",
+      "createdAt": "2026-12-31T15:32:47.237000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I think <@701487973530599524> could opine here.\n\nThough in general, if you are okay using a more efficient leaf management strategy, then you don't need such a large lifetime",
+      "createdAt": "2026-12-31T15:34:38.186000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Is a testnet a development network? Ephemery needs pruned keys to be viable",
+      "createdAt": "2026-12-31T15:35:04.203000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes",
+      "createdAt": "2026-12-31T15:36:41.894000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Should we just support pruned keys on mainnet anyway in case key generation is a bottleneck?",
+      "createdAt": "2026-12-31T15:40:33.482000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "There's nothing in the spec that prevents it other than the language",
+      "createdAt": "2026-12-31T15:41:07.268000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "It's tool enforced",
+      "createdAt": "2026-12-31T15:41:15.745000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I feel like mainnet can handle keygen. I don't know whether allowing pruned keys creates pressures downstream, such as needing to support key rotation sooner",
+      "createdAt": "2026-12-31T15:46:55.806000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "My gut feel is to keep pruned keys to testnets/devnets. But, that's not a fully-reasoned position",
+      "createdAt": "2026-12-31T15:47:23.297000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "If we say \"don't\" and someone comes and says \"we made 2^20 keys, you gotta support us on this\", the easy answer is \"sucks to be you, we're busy, key rotations Soon(tm)\". If the text doesn't disallow it, they may have a stronger case",
+      "createdAt": "2026-12-31T15:49:17.520000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "This could be navigated by requiring mainnet to be at least 2^24 (12 years). That's still 256 times faster than a full key",
+      "createdAt": "2026-12-31T15:56:46.597000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "OK, what are we solving? Home stakers have 1-2 keys and can make them in a day, max two. Big bois can afford a GPU + we want them to consolidate",
+      "createdAt": "2026-12-31T15:57:30.705000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Fair point. Just floating ideas",
+      "createdAt": "2026-12-31T15:57:54.219000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Absolutely.",
+      "createdAt": "2026-12-31T15:58:06.741000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "are you guys up to date with the latest ERC-8519/ERC-8517 standards?",
+      "createdAt": "2026-12-31T15:58:39.755000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I can't really see anything we'd change at this point",
+      "createdAt": "2026-12-31T15:58:51.882000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "<@219015859182632960> ? asking cause I might need to generate my own key soon using every impl available",
+      "createdAt": "2026-12-31T16:11:03.235000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "We are on `main`. I was told by Jan 3rd this stuff may be locked down.\n\nI intend to release a `2.0.1-dev` as soon as we get the green light that the relevant EIPs and ERCs are final\n\nAnd a `2.0.1` as soon as the contract addresses are final and we know mainnet is happening",
+      "createdAt": "2026-12-31T16:12:35.407000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I can't ban `1243610163332780083` but someone please do",
+      "createdAt": "2026-12-31T16:12:53.646000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "parithosh",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "banned",
+      "createdAt": "2026-12-31T16:17:17.278000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "So that 2.0.1-dev ... really as soon as BossPers says so. I think that's Manu? I have no idea. The moment I am told that there won't be further changes to 8483, the ERCs, the signing interchange file, yada, I can cut a release. Then it's shepherding github for half a day until it gives me macOS runners 😅 , and we have another release",
+      "createdAt": "2026-12-31T16:17:24.467000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "There'll be some unhappy 🤓 that we can't do multi-GPU generation, and, yeah, I get it, lean-xmss-vrf needs to focus on audits and bug fixes and not QoL. Maybe for keygen after Izar it can be looked at",
+      "createdAt": "2026-12-31T16:19:39.820000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I wanted to let 1/2 days more slack for upcoming comments/PR regarding 8517 and 8519.\nBut well, I think you can cut a release now.",
+      "createdAt": "2026-12-31T16:21:10.458000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "> BossPers\nIt's not me",
+      "createdAt": "2026-12-31T16:21:29.835000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Umm. You sure? I have no trouble waiting it out",
+      "createdAt": "2026-12-31T16:21:30.665000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "manunlp",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "OK. So le't wait until sunday then. (initial plan)",
+      "createdAt": "2026-12-31T16:22:13.958000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Yes",
+      "createdAt": "2026-12-31T16:22:18.091000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "ethDreamer will need to build from `main` or cool their (his?) heels",
+      "createdAt": "2026-12-31T16:22:36.501000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "ethdreamer",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "I can build from `main` - have no choice.. leaving for interop tomorrow and won't have access to seed phrase.. maybe not until we're already on `izar`",
+      "createdAt": "2026-12-31T16:25:04.960000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "to point out: You don't need your original mnemonic. You *can* make keys with fresh mnemonic",
+      "createdAt": "2026-12-31T16:26:43.821000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "And link to BLS pubkeys, and then it gets submitted with withdrawal address",
+      "createdAt": "2026-12-31T16:27:05.821000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "domstaked",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "Think he just LOVES his current mnemonic 😁",
+      "createdAt": "2026-12-31T16:29:01.533000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "",
+      "createdAt": "2026-12-31T16:29:46.385000+00:00",
+      "attachments": [
+        {
+          "type": "image/jpeg",
+          "origin_name": "Ethereum_2_Scammer_Mnemonic.jpg",
+          "content": "e9e519a74b809c45c4defa783b90b1c194cae77e40a72ecf0c2aa97cf997818f"
+        }
+      ]
+    },
+    {
+      "author": "yorickdowne",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "This even checksums 🤣",
+      "createdAt": "2026-12-31T16:30:09.949000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "",
+      "content": "yeah happy to make those changes post izar 🤣",
+      "createdAt": "2026-12-31T16:37:08.995000+00:00",
       "attachments": []
     }
   ]

@@ -2,9 +2,9 @@
   "schemaVersion": 1,
   "channel": "pq-cl/_threads/Deposit Contract",
   "date": "2026-12-31",
-  "messageCount": 8,
-  "sourceHash": "91d3128fc43ba8ad2a1ff451e71344a2c239237caf5c2bb899c7b3e1fa14525e",
-  "searchText": "should we take 12968 out of draft? And the PR for the registry EIP done Implemented a PoC following the approach detailed in nero's message https://github.com/frisitano/execution-specs/pull/4/changes For the commitment I use a merkle tree with leaf size of 1024 pubkeys. We process 1 merkle leaf per block using a merkle authentication contract to seed the registry. left some minor comments, would opt to merge and iterate on it if we need to, since this version is close to what we've agreed on. Not sure if it should be in the EIP, but I think it would be good to explicitly record what happens to topups if the deposit contract is deployed and registry has not been fully backfilled Registry contract also looks fine, <@194432762315407360> could you take a look at the geas for the registry and the deposit? I think if you are happy with the general shape of it now, then we can start doing internal audits next week and start looking for external audits the week after sounds good. I'll take a look at the comments and add the topups considerations",
+  "messageCount": 124,
+  "sourceHash": "f9291d790bd76c412413f1af626f4f20c657c58632395c27d385227839abe2ad",
+  "searchText": "should we take 12968 out of draft? And the PR for the registry EIP done Implemented a PoC following the approach detailed in nero's message https://github.com/frisitano/execution-specs/pull/4/changes For the commitment I use a merkle tree with leaf size of 1024 pubkeys. We process 1 merkle leaf per block using a merkle authentication contract to seed the registry. left some minor comments, would opt to merge and iterate on it if we need to, since this version is close to what we've agreed on. Not sure if it should be in the EIP, but I think it would be good to explicitly record what happens to topups if the deposit contract is deployed and registry has not been fully backfilled Registry contract also looks fine, <@194432762315407360> could you take a look at the geas for the registry and the deposit? I think if you are happy with the general shape of it now, then we can start doing internal audits next week and start looking for external audits the week after sounds good. I'll take a look at the comments and add the topups considerations this is going to be 41Kb of calldata per each batch processing, should we reduce it by 2 times? Or is there is no concern for BALs anymore? I think <@792404665068158998> is looking into this. Reducing by 2 is simple and safe if 1024 is concerning I guess with 512 there will be around 1,024 leafs, ~4-5hrs to migrate The data is not in the payload, nor in the el block. It would ship as a list, a constant, at the fork and then be consumed in each block that follows The only think that could be problematic is having that much unmetered work (state access + writes). I personally think it's fine (adding ~3% overhead at 1024). first draft here: https://github.com/ethereum/EIPs/pull/13076 Why wouldn’t the data be in the block by the way? Wouldn’t we have a system transaction that encodes the call data for that blocks system call tx? I suppose it’s the precedent to not have it as part of the block / in a transaction but I think it would be nice to have if possible as then clients can remove the dump after the backfill is complete and the block is used for “DA” / historical sync. This is the Gwei oh, i see, it's gonna be a series of blocks applying irregular state changes I guess that file with a backfill material can be removed after it passes the block retention window, although archive nodes will have to keep it. In that respect a transaction would be better but then it becomes a part of a block and BAL? Think of it as txs (that aren't in the block but triggered by the protocol) that writr directly to the registry. The forks ships all the data at once into a constant in clients but outside state and then we feed that data into the state over multiple blocks. The data would be in the BAL yeah, that'd be the only place where you'd see it on the networking. btw, an information regarding deposit contract deployment that might be helpful, we have a ~9 days withdrawability delay for validators that haven't registered PQ data. So, 9 days after transition there will be no demand for the stake re-entrance and I think having a functioning deposit contract during the delay period isn't that important In the eip, there's such a file since every full node can build it fron executing historical blocks targeting 2 weeks after Izar would be ideal imo. enough time that we don't accidentally put it in the critical path, but also early enough that re-entries can proceed quickly enough I'm sure this was explained above but this thread goes too fast for me, just want confirmation: we deploy the contract at Izar + 2 weeks, the contract starts with the live registry from deployment on new deposits. There are zero deposits or registrations from Izar to Izar + 2 weeks, and we slowly add the Heze registrations to the main registry so after some blocks the registry is fully up to date. Is this the main plan? Then for the contract itself: - It treats an unregistered key as a new deposit and thus it requires proof of possession. - It treats a registered key as a topup and thus does not require proof of possession. We do not solve/account for the situation that somone actually sends a deposit to the contract for a pq-registered key during the first few blocks. I need to re-read the discussion you had with Mikhail on topups when the registry has not been backfilled. If that is not a problem, then yeah this sounds right Ah I was just updating my question with that, I think it's fine not to do anything, is that the plan? i thought the registry backfill would happen before topups(edit: /deposits too) can be processed. so 1. registry and deposit contracts deployed 2. registry backfill starts 3. deposits/top-ups open is that incorrect? If we do nothing, then a user that has registered their XMSS credentials via PQ registrations will not be able to topup until after the backfill, because the registry does not know about their key yet and will revert So existing validators just wont be able to topup essentially yes this I think it's fine, my worry was initially about the hijacking attack which is a user sending a deposit I think this is fine this is not about topups, this is what looks like a new deposit to the contract to avoid this problem the contract should not allow any deposit until the registry is backfilled oh I see, if you send a deposit for a key thats already registered, but the registry doesn't know about it yeah sorry i meant topups/deposits yeah that would work too yes, if we don't allow deposits at all on the contract until the backfill is finished, that solves all issues I can see we are currently handling this on the CL side So just to clarify, merging what you and <@486501030046203915> wrote: - No deposits immediately at Izar and Pq registrations are disabled - Deploy deposit + registry contract in Izar + 2 weeks (deposits are disabled) - Take a snapshot of the validator set for backfilling - Start backfilling the registry with snapshot - Enable deposits when registry backfilling has completed Deposits will require PoP but they get checked on the EL, so the CL never sees them Topups require no PoP since the registry wont send requests for unregistered keys the snapshot you mean is whatever has been processed at Heze right? I think its Izar, since pq registrations stop at Izar? So, the way CL is currently designed: 1) new validators and top-ups have the same request structure 2) distinguished by the presence of the pubkey in the CL validator registry as it was before So, if a deposit to existing key happens before a backfill it will be processed as a top-up. I do want us to have a flexible design that doesn't have a backfill on the critical path to consume deposits oh yep you're right, at izar minus the cutoff i guess > I do want us to have a flexible design that doesn't have a backfill on the critical path to consume deposits Why? Enabling the deposit contract without completing the backfill is fine, it's gonna be a UX problem that you cannot top-up to PQ registered key before Izar without PoP before the backfill is done. I don't see why would we compromise this flexibility because it's one constraint less for a zero cost It would mean that the CL needs to handle this case? so the two ways to solve this missing key in registry deposit is: - Have the registry just not work until backfill is done - Send the deposit to the CL anyways and have the CL determine whether its a topup based on the beacon state no, with this design there isn't even a deposit before the backfill, it's cleaner if doable, if it's too complicated (I suspect it's not) then not doing anything also works there's no longer a cuttoff, we have bitten that bullet it allows us to shorten the fork anyway CL will do a pubkey existence check yes, no longer any topup boolean if it's a top-up we have to do this lookup anyway we process exactly as before and we can trust the request has dealt with PoP so the CL handles this out of the box Would we still do the backfill in this case? yes, for preregistrations and for top-ups without PoP I think for pre-reg yes, the backfill is always needed And I like the idea of no deposits at all until the backfill has finished why is that so important? because it removes entirely the subtlety of someone sending a deposit for a preregistered key I think we can deploy the registry and backfill contracts using regular eoa contract deployment after I* is live. We could use an eoa (probably expensive) to backfill the pubkeys leading up to the deposit contract fork. Then at the next fork it would already be prepared for the deposit contract to be fully featured from day 1. with a different withdrawal credentials i don't see any issue with that, do you? <@425572898787426305> Just to be concrete, this is what you are saying: - No deposits immediately at Izar and PQ registrations are disabled - Deploy deposit + registry contract in Izar + 2 weeks (deposits are enabled, pre-reg are disabled, topups are enabled) - Take a snapshot of the validator set for backfilling - Start backfilling the registry with snapshot - Enable pre-reg when registry backfilling has completed If a deposit is sent to an unregistered key before backfill is done, then the CL will check its beacon state to see if the key exists and it turns the deposit into a topup <@402080271563751435> will there be any issues if before the backfill someone sumbits a deposit to existing pubkey but with different withdrawal credentials? or someone submitting preregistration with the existing pubkey? not serious issues, which is why I think not doing anything also works, but it's cleaner not to have this situation, someone may want to track these deposits/registrations and it will appear in one contract and not the other if we feed in the pubkeys from the preregs at izar, are we assuming the prereg contract stays open or is disabled before already? and it's also free, we are talking about just a few blocks to backfill the whole thing Yes, backfilling snapshot may be taken as soon as we finalize the transition, so backfilling can be triggerred at the same time as the deposit contract is deployed and enabled on the EL a few hours, but i agree it's a small amount of time we'd have to ensure that the set is static and we have complete coverage. I think the plan is to stop processing 8483 dequeue before I*. When we have consensus on the commitment we can deploy backfill and registry using eoa's (or alternatively as predeploys in clients). i just don't see a reason for additional engineering for no gain <@402080271563751435> can you clarify the form of the registry, what do you keep there, pubkey and execution address or there is no pre-registration of an execution address? we will stop processing 8483 exactly at I* as per the current plan Pubkeys are hashed with a domain separator iirc ``` SYSTEM REGISTRY Key: bytes32 = keccak256(role_domain || pubkey) Value: bytes32 CONSTANTS VALIDATOR_ROLE = 0x00 BUILDER_ROLE = 0x01 PUBKEY_BYTES = 40 BACKFILL_ENTRY_BYTES = 41 VALIDATOR_KEY_DOMAIN = keccak256(\"PQ validator key occupancy v1\") BUILDER_KEY_DOMAIN = keccak256(\"PQ builder key occupancy v1\") VALUE MEANING 0 Unset 1 Registered. Top-ups allowed for this role. digest > 1 Validator preregistration. Finalization replaces it with 1. BACKFILL ENTRY Offset Size Field 0 1 Role 1 40 XMSS public key ``` Preregistration with an existing pubkey before backfill won't ever be consumed because I think pools won't use them before the backfill, it will just remain in the contract forever. This is I guess what the worst case thing that may happen if we enabled the contract before backfilling. If engineering it in a way that contract is enabled after the backfilling is finished and we are sure that this procedure will go fine then i am not opposed to. I am just saying that I don't see any strong reason to not enable the contract before the backfill Open to feedback on the data model here 1) deploy prereg 2) heze 3) deploy registry 4) disable prereg contract ",
   "excerpts": [
     {
       "author": "kevaundray",
@@ -68,6 +68,902 @@
       "parent": "pq-cl",
       "content": "sounds good. I'll take a look at the comments and add the topups considerations",
       "createdAt": "2026-12-31T02:40:16.452000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this is going to be 41Kb of calldata per each batch processing, should we reduce it by 2 times? Or is there is no concern for BALs anymore?",
+      "createdAt": "2026-12-31T10:33:31.143000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think <@792404665068158998> is looking into this. Reducing by 2 is simple and safe if 1024 is concerning",
+      "createdAt": "2026-12-31T10:35:24.725000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I guess with 512 there will be around 1,024 leafs, ~4-5hrs to migrate",
+      "createdAt": "2026-12-31T10:38:36.141000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The data is not in the payload, nor in the el block. It would ship as a list, a constant, at the fork and then be consumed in each block that follows",
+      "createdAt": "2026-12-31T11:17:14.419000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The only think that could be problematic is having that much unmetered work (state access + writes). I personally think it's fine (adding ~3% overhead at 1024).",
+      "createdAt": "2026-12-31T11:18:10.095000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "first draft here:\nhttps://github.com/ethereum/EIPs/pull/13076",
+      "createdAt": "2026-12-31T11:18:56.921000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Why wouldn’t the data be in the block by the way? Wouldn’t we have a system transaction that encodes the call data for that blocks system call tx?",
+      "createdAt": "2026-12-31T11:42:23.355000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I suppose it’s the precedent to not have it as part of the block / in a transaction but I think it would be nice to have if possible as then clients can remove the dump after the backfill is complete and the block is used for “DA” / historical sync.",
+      "createdAt": "2026-12-31T11:46:25.634000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "This is the Gwei",
+      "createdAt": "2026-12-31T12:03:18.025000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "oh, i see, it's gonna be a series of blocks applying irregular state changes",
+      "createdAt": "2026-12-31T12:11:49.754000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I guess that file with a backfill material can be removed after it passes the block retention window, although archive nodes will have to keep it. In that respect a transaction would be better but then it becomes a part of a block and BAL?",
+      "createdAt": "2026-12-31T12:13:59.198000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Think of it as txs (that aren't in the block but triggered by the protocol) that writr directly to the registry.  The forks ships all the data at once into a constant in clients but outside state and then we feed that data into the state over multiple blocks.",
+      "createdAt": "2026-12-31T12:15:25.179000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "The data would be in the BAL yeah, that'd be the only place where you'd see it on the networking.",
+      "createdAt": "2026-12-31T12:16:23.215000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "btw, an information regarding deposit contract deployment that might be helpful, we have a ~9 days withdrawability delay for validators that haven't registered PQ data. So, 9 days after transition there will be no demand for the stake re-entrance and I think having a functioning deposit contract during the delay period isn't that important",
+      "createdAt": "2026-12-31T12:16:55.124000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "In the eip, there's such a file since every full node can build it fron executing historical blocks",
+      "createdAt": "2026-12-31T12:17:17.003000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "targeting 2 weeks after Izar would be ideal imo. enough time that we don't accidentally put it in the critical path, but also early enough that re-entries can proceed quickly enough",
+      "createdAt": "2026-12-31T12:18:44.933000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I'm sure this was explained above but this thread goes too fast for me, just want confirmation: we deploy the contract at Izar + 2 weeks, the contract starts with the live registry from deployment on new deposits. There are zero deposits or registrations from Izar to Izar + 2 weeks, and we slowly add the Heze registrations to the main registry so after some blocks the registry is fully up to date. Is this the main plan?",
+      "createdAt": "2026-12-31T12:27:06.780000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Then for the contract itself: \n\n- It treats an unregistered key as a new deposit and thus it requires proof of possession. \n- It treats a registered key as a topup and thus does not require proof of possession. \n\nWe do not solve/account for the situation that somone actually sends a deposit to the contract for a pq-registered key during the first few blocks.",
+      "createdAt": "2026-12-31T12:28:56.188000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I need to re-read the discussion you had with Mikhail on topups when the registry has not been backfilled. If that is not a problem, then yeah this sounds right",
+      "createdAt": "2026-12-31T12:29:06.234000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Ah I was just updating my question with that, I think it's fine not to do anything, is that the plan?",
+      "createdAt": "2026-12-31T12:29:31.754000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i thought the registry backfill would happen before topups(edit: /deposits too) can be processed. so\n1. registry and deposit contracts deployed\n2. registry backfill starts\n3. deposits/top-ups open\nis that incorrect?",
+      "createdAt": "2026-12-31T12:30:18.789000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If we do nothing, then a user that has registered their XMSS credentials via PQ registrations will not be able to topup until after the backfill, because the registry does not know about their key yet and will revert",
+      "createdAt": "2026-12-31T12:32:58.641000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So existing validators just wont be able to topup essentially",
+      "createdAt": "2026-12-31T12:33:29.655000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes this I think it's fine, my worry was initially about the hijacking attack which is a user sending a deposit",
+      "createdAt": "2026-12-31T12:33:43.244000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think this is fine",
+      "createdAt": "2026-12-31T12:33:44.828000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "this is not about topups, this is what looks like a new deposit to the contract",
+      "createdAt": "2026-12-31T12:34:22.577000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "to avoid this problem the contract should not allow any deposit until the registry is backfilled",
+      "createdAt": "2026-12-31T12:34:38.501000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "oh I see, if you send a deposit for a key thats already registered, but the registry doesn't know about it",
+      "createdAt": "2026-12-31T12:34:42.193000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah sorry i meant topups/deposits",
+      "createdAt": "2026-12-31T12:34:49.717000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah that would work too",
+      "createdAt": "2026-12-31T12:34:59.110000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, if we don't allow deposits at all on the contract until the backfill is finished, that solves all issues I can see",
+      "createdAt": "2026-12-31T12:35:24.943000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we are currently handling this on the CL side",
+      "createdAt": "2026-12-31T12:42:24.784000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So just to clarify, merging what you and <@486501030046203915> wrote:\n\n- No deposits immediately at Izar and Pq registrations are disabled\n- Deploy deposit + registry contract in Izar + 2 weeks (deposits are disabled)\n- Take a snapshot of the validator set for backfilling\n- Start backfilling the registry with snapshot\n- Enable deposits when registry backfilling has completed\n\nDeposits will require PoP but they get checked on the EL, so the CL never sees them\nTopups require no PoP since the registry wont send requests for unregistered keys",
+      "createdAt": "2026-12-31T12:43:11.153000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "the snapshot you mean is whatever has been processed at Heze right?",
+      "createdAt": "2026-12-31T12:43:45.287000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think its Izar, since pq registrations stop at Izar?",
+      "createdAt": "2026-12-31T12:44:53.349000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "So, the way CL is currently designed:\n1) new validators and top-ups have the same request structure\n2) distinguished by the presence of the pubkey in the CL validator registry as it was before\n\nSo, if a deposit to existing key happens before a backfill it will be processed as a top-up. I do want us to have a flexible design that doesn't have a backfill on the critical path to consume deposits",
+      "createdAt": "2026-12-31T12:45:02.361000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "oh yep you're right, at izar minus the cutoff i guess",
+      "createdAt": "2026-12-31T12:45:22.607000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "> I do want us to have a flexible design that doesn't have a backfill on the critical path to consume deposits\n\nWhy?",
+      "createdAt": "2026-12-31T12:47:52.198000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Enabling the deposit contract without completing the backfill is fine, it's gonna be a UX problem that you cannot top-up to PQ registered key before Izar without PoP before the backfill is done. I don't see why would we compromise this flexibility",
+      "createdAt": "2026-12-31T12:47:58.546000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "because it's one constraint less for a zero cost",
+      "createdAt": "2026-12-31T12:48:36.517000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It would mean that the CL needs to handle this case?",
+      "createdAt": "2026-12-31T12:49:00.305000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "so the two ways to solve this missing key in registry deposit is:\n\n- Have the registry just not work until backfill is done\n- Send the deposit to the CL anyways and have the CL determine whether its a topup based on the beacon state",
+      "createdAt": "2026-12-31T12:49:43.224000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no, with this design there isn't even a deposit before the backfill, it's cleaner if doable, if it's too complicated (I suspect it's not) then not doing anything also works",
+      "createdAt": "2026-12-31T12:50:14.790000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "there's no longer a cuttoff, we have bitten that bullet",
+      "createdAt": "2026-12-31T12:50:34.371000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "it allows us to shorten the fork",
+      "createdAt": "2026-12-31T12:50:39.217000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "anyway CL will do a pubkey existence check",
+      "createdAt": "2026-12-31T12:50:41.718000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, no longer any topup boolean",
+      "createdAt": "2026-12-31T12:50:56.289000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if it's a top-up we have to do this lookup anyway",
+      "createdAt": "2026-12-31T12:51:04.174000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we process exactly as before and we can trust the request has dealt with PoP",
+      "createdAt": "2026-12-31T12:51:08.877000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "so the CL handles this out of the box",
+      "createdAt": "2026-12-31T12:51:12.548000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Would we still do the backfill in this case?",
+      "createdAt": "2026-12-31T12:52:27.722000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, for preregistrations and for top-ups without PoP",
+      "createdAt": "2026-12-31T12:52:52.315000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think for pre-reg",
+      "createdAt": "2026-12-31T12:52:55.706000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, the backfill is always needed",
+      "createdAt": "2026-12-31T12:53:26.311000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "And I like the idea of no deposits at all until the backfill has finished",
+      "createdAt": "2026-12-31T12:53:47.665000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "why is that so important?",
+      "createdAt": "2026-12-31T12:54:17.285000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "because it removes entirely the subtlety of someone sending a deposit for a preregistered key",
+      "createdAt": "2026-12-31T12:54:51.509000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think we can deploy the registry and backfill contracts using regular eoa contract deployment after I* is live. We could use an eoa (probably expensive) to backfill the pubkeys leading up to the deposit contract fork. Then at the next fork it would already be prepared for the deposit contract to be fully featured from day 1.",
+      "createdAt": "2026-12-31T12:54:59.492000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "with a different withdrawal credentials",
+      "createdAt": "2026-12-31T12:55:00.611000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i don't see any issue with that, do you?",
+      "createdAt": "2026-12-31T12:55:12.338000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "kevaundray",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@425572898787426305> Just to be concrete, this is what you are saying:\n\n- No deposits immediately at Izar and PQ registrations are disabled\n- Deploy deposit + registry contract in Izar + 2 weeks (deposits are enabled, pre-reg are disabled, topups are enabled)\n- Take a snapshot of the validator set for backfilling\n- Start backfilling the registry with snapshot\n- Enable pre-reg when registry backfilling has completed\n\nIf a deposit is sent to an unregistered key before backfill is done, then the CL will check its beacon state to see if the key exists and it turns the deposit into a topup",
+      "createdAt": "2026-12-31T12:56:22.390000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@402080271563751435> will there be any issues if before the backfill someone sumbits a deposit to existing pubkey but with different withdrawal credentials? or someone submitting preregistration with the existing pubkey?",
+      "createdAt": "2026-12-31T12:56:23.784000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "not serious issues, which is why I think not doing anything also works, but it's cleaner not to have this situation, someone may want to track these deposits/registrations and it will appear in one contract and not the other",
+      "createdAt": "2026-12-31T12:56:40.073000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "if we feed in the pubkeys from the preregs at izar, are we assuming the prereg contract stays open or is disabled before already?",
+      "createdAt": "2026-12-31T12:56:57.276000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "and it's also free, we are talking about just a few blocks to backfill the whole thing",
+      "createdAt": "2026-12-31T12:57:00.739000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Yes, backfilling snapshot may be taken as soon as we finalize the transition, so backfilling can be triggerred at the same time as the deposit contract is deployed and enabled on the EL",
+      "createdAt": "2026-12-31T12:57:49.532000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "a few hours, but i agree it's a small amount of time",
+      "createdAt": "2026-12-31T12:58:09.253000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we'd have to ensure that the set is static and we have complete coverage. I think the plan is to stop processing 8483 dequeue before I*. When we have consensus on the commitment we can deploy backfill and registry using eoa's (or alternatively as predeploys in clients).",
+      "createdAt": "2026-12-31T12:58:55.629000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "i just don't see a reason for additional engineering for no gain",
+      "createdAt": "2026-12-31T12:58:59.929000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@402080271563751435> can you clarify the form of the registry, what do you keep there, pubkey and execution address or there is no pre-registration of an execution address?",
+      "createdAt": "2026-12-31T12:59:03.725000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we will stop processing 8483 exactly at I* as per the current plan",
+      "createdAt": "2026-12-31T12:59:24.627000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Pubkeys are hashed with a domain separator iirc",
+      "createdAt": "2026-12-31T13:00:11.147000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "```\nSYSTEM REGISTRY\nKey:    bytes32 = keccak256(role_domain || pubkey)\nValue:  bytes32\n\nCONSTANTS\nVALIDATOR_ROLE       = 0x00\nBUILDER_ROLE         = 0x01\nPUBKEY_BYTES         = 40\nBACKFILL_ENTRY_BYTES = 41\nVALIDATOR_KEY_DOMAIN = keccak256(\"PQ validator key occupancy v1\")\nBUILDER_KEY_DOMAIN   = keccak256(\"PQ builder key occupancy v1\")\n\nVALUE          MEANING\n0              Unset\n1              Registered. Top-ups allowed for this role.\ndigest > 1     Validator preregistration. Finalization replaces it with 1.\n\nBACKFILL ENTRY\nOffset  Size  Field\n0       1     Role\n1       40    XMSS public key\n```",
+      "createdAt": "2026-12-31T13:02:38.165000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Preregistration with an existing pubkey before backfill won't ever be consumed because I think pools won't use them before the backfill, it will just remain in the contract forever. This is I guess what the worst case thing that may happen if we enabled the contract before backfilling. If engineering it in a way that contract is enabled after the backfilling is finished and we are sure that this procedure will go fine then i am not opposed to. I am just saying that I don't see any strong reason to not enable the contract before the backfill",
+      "createdAt": "2026-12-31T13:03:09.430000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "Open to feedback on the data model here",
+      "createdAt": "2026-12-31T13:03:17.820000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "1) deploy prereg\n2) heze\n3) deploy registry\n4) disable prereg contract\n5) izar: hardcode pubkeys and feed into registry (backfill)\n6) still izar: deposit contract",
+      "createdAt": "2026-12-31T13:03:27.202000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "is that correct?",
+      "createdAt": "2026-12-31T13:03:32.394000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ok, thanks, then yes <@425572898787426305> I think it's fine not doing anything. The **only** edge case would be someone trying to deposit to an existing pre-registered key by mistake, with a different withdrawal credentials, but landing in the CL as a topup. \n\nSo in summary, it is fine to deploy the contract, start consuming heze preregistrations immediately in the registry and allow deposits as soon as the contract is deployed or as soon as the backfill finishes, both work fine",
+      "createdAt": "2026-12-31T13:05:13.320000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no this is incorrect, we are not disabling the prereg contract before izar, it happens only at izar",
+      "createdAt": "2026-12-31T13:06:12.064000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "barnabemonnot",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "1) deploy prereg\n2) heze\n3) izar: disable prereg contract\n4) izar + 2 weeks: deploy registry + deposit\n5) backfill registry with pre-izar prereg’s\n6) open deposits\n\n?",
+      "createdAt": "2026-12-31T13:06:22.679000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "then we cannot hardcode the exact list into clients (that would require to not have any more preregs as of client releases) and the list would be dynamically growing until izar and even after. Might be fine though.",
+      "createdAt": "2026-12-31T13:08:34.370000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "turning the prereg off earlier is def easier on the EL",
+      "createdAt": "2026-12-31T13:08:52.190000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no this is incorrect",
+      "createdAt": "2026-12-31T13:10:43.766000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "preregs stop at Izar",
+      "createdAt": "2026-12-31T13:10:47.333000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "wait, we agreed to disable PQ regs consumption in advance to Izar",
+      "createdAt": "2026-12-31T13:10:51.545000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "It goes like this:",
+      "createdAt": "2026-12-31T13:10:53.403000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think in the emergency case when disabling PQ reg consumption happens a few hours before Izar or not happening at all (as <@755590043632140352> is saying) the only way would be to wait when Izar transition is finalized and then collect the pubkeys from the CL state",
+      "createdAt": "2026-12-31T13:12:33.232000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think once we decided to break all invariants on the fork anyway we decided against another fork before Izar since anyway the invariants break. \n\n1. Deploy prereg\n2. Heze\n3. Izar: disable prereg contract (at this point there are no more preregs)\n4. deploy registry\n5. deploy deposit contract and start backfilling preregs. \n6. Allow deposits in the contract and add those deposits to the backfill. \n\nallowing deposits in the contract can happen before or after the backfill finishes, I prefer after so as to avoid for example having to deal with the backfill trying to add a key to the registry that already exists, or the deposit contract trying to add a key to the registry that already exist (depending on the order of the backfill and deposit landing)",
+      "createdAt": "2026-12-31T13:14:13.262000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "cant you incrementally sync the set from execution requests block by block?",
+      "createdAt": "2026-12-31T13:15:04.711000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "If we do disable PQ-regs in advance to Izar then 4, 5 and 6 can be done at Izar",
+      "createdAt": "2026-12-31T13:15:15.499000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "not sure if you will need CL state",
+      "createdAt": "2026-12-31T13:15:17.591000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "4 must come before 3 because we want to backfill the registry as of izar?",
+      "createdAt": "2026-12-31T13:15:25.587000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "we do not need to backfill as of izaar",
+      "createdAt": "2026-12-31T13:15:41.079000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I think disabling PQ regs 1 hours before the fork with assumptions that all branches will share that checkpoint is plausible for the transition. We can set this boundary in the code base. This will reduce the surface of the mess that could happen around the fork, i would be very much in favour of doing that",
+      "createdAt": "2026-12-31T13:15:52.473000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "but not doing it at izar means doing another fork right after? starting the backfill needs an EL fork",
+      "createdAt": "2026-12-31T13:16:15.025000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "I do not mind this at all, it's simple to code and specify I believe, just something more to test and prepare with builders",
+      "createdAt": "2026-12-31T13:16:34.335000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "same as deploying the deposit contract",
+      "createdAt": "2026-12-31T13:16:48.455000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yes, i had in mind the emergency case scenario where we deploy a deposit contract via an EL-only fork after an Izar",
+      "createdAt": "2026-12-31T13:16:56.102000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "deposits just needs to be deployed, same for the registry, but backfilling the registry needs a fork and I'd say that should be izar",
+      "createdAt": "2026-12-31T13:17:30.423000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@792404665068158998>: if the deposit contract will be ready at Izar time, then we can use a cuttoff and do everything in Izar. If it's not ready then we anyway will need a hardfork on the EL and deploy both registry and deposit contract",
+      "createdAt": "2026-12-31T13:17:55.683000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "no, deposits don't need to be just deployed, the system call needs to start",
+      "createdAt": "2026-12-31T13:18:13.686000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "taulepton_",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "there may be contract patterns we can use to deploy the contracts and logic at izar and then later post the commitment and begin backfill without a hardfork.",
+      "createdAt": "2026-12-31T13:18:46.354000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "probably better do discuss all these options sync now in the lounge?",
+      "createdAt": "2026-12-31T13:18:50.798000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "ah right, we deploy it at the fork right and don't have any queues or similar",
+      "createdAt": "2026-12-31T13:18:53.488000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "then we will have a very limited time to collect the registry for a backfill and to cut releases, in the emergency case it's a day between Heze and Izar",
+      "createdAt": "2026-12-31T13:18:58.118000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "m.kalinin",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "let's do it",
+      "createdAt": "2026-12-31T13:19:11.339000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "yeah i thought about that but since the pubkey list is just derived from history, your can cut releases and have the list of pubkeys grow until the fork",
+      "createdAt": "2026-12-31T13:19:54.564000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "but that's why i preferred to disable the prereg earlier",
+      "createdAt": "2026-12-31T13:20:12.300000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "potuz",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@792404665068158998> <@402080271563751435> are you guys coming?",
+      "createdAt": "2026-12-31T13:20:36.899000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "for izar we don't need the final deposit contract yet but we need the registry before",
+      "createdAt": "2026-12-31T13:20:40.050000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "nero_eth",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "omw",
+      "createdAt": "2026-12-31T13:21:04.323000+00:00",
+      "attachments": []
+    },
+    {
+      "author": "jsign",
+      "category": "Post-Quantum",
+      "parent": "pq-cl",
+      "content": "<@427491045308235776> mind writing htere the last summary you did in the voice channel?",
+      "createdAt": "2026-12-31T13:57:52.425000+00:00",
       "attachments": []
     }
   ]
